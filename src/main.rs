@@ -566,7 +566,7 @@ async fn main() -> Result<()> {
         .route("/api/register-window", post(api::open_register).delete(api::close_register))
         .route("/api/nodes/order", put(api::reorder_nodes))
         .route("/api/nodes/{id}", put(api::update_node).delete(api::delete_node))
-        .route("/api/nodes/{id}/token", post(api::reset_token))
+        .route("/api/nodes/{id}/token", get(api::install_token).post(api::reset_token))
         .route("/api/nodes/{id}/maintenance", post(maintenance::policy))
         .route("/api/nodes/{id}/maintenance/pair-command", post(pairing::issue))
         .route(

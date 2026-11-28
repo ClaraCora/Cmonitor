@@ -67,8 +67,6 @@ export type Node = {
   website?: string
   /** Public labels. Separate entries with semicolons; `<color>` is theme metadata. */
   tags: string
-  /** Panel only. Empty for nodes created before the hub retained a copy. */
-  token?: string
   /** Panel only. Whether going offline and returning are announced. */
   notify?: boolean
   /** Panel only. This node uses manual, offline upgrades. */

@@ -469,9 +469,7 @@ function BillingForm({ node, onClose, onSaved }: {
   )
 }
 
-// Built here rather than fetched: the node list already carries the token, so
-// viewing an install command is a read rather than an action. Reissuing one to
-// display it would take the running agent offline.
+// Build the command with the credential fetched for this dialog.
 function installCommand(site: string, token: string, seconds: number, skipUpdater: boolean) {
   site = provisioningSite(site)
   if (!site) return ""
@@ -596,7 +594,17 @@ function InstallDialog({ node, site, onClose, onRotated }: {
   onClose: () => void
   onRotated: () => void
 }) {
-  const [token, setToken] = useState(node.token ?? "")
+  const [token, setToken] = useState<string | null>(null)
+  const [readError, setReadError] = useState("")
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    api<{ token: string }>(`/nodes/${node.id}/token`, { signal: controller.signal, cache: "no-store" })
+      .then(result => { if (!controller.signal.aborted) setToken(result.token) })
+      .catch((e: Error) => { if (!controller.signal.aborted) setReadError(e.message) })
+    return () => controller.abort()
+  }, [node.id, attempt])
+
   const [interval, setInterval] = useState("1")
   const [rotating, setRotating] = useState(false)
   const [confirmRotate, setConfirmRotate] = useState(false)
@@ -634,6 +642,12 @@ function InstallDialog({ node, site, onClose, onRotated }: {
               <SelectContent><SelectItem value="https">HTTPS 在线安装</SelectItem><SelectItem value="offline">HTTP 上报 · 离线维护</SelectItem></SelectContent>
             </Select>
           </Field>
+          {token === null && (readError ? (
+            <div role="alert" className="space-y-2 text-sm">
+              <p>读取节点凭证失败：{readError}</p>
+              <Button variant="outline" size="sm" onClick={() => { setReadError(""); setAttempt(a => a + 1) }}>重新读取</Button>
+            </div>
+          ) : <p role="status" className="text-sm text-muted-foreground">正在读取节点凭证…</p>)}
           {offline ? <div className="space-y-3 text-sm">
             {node.offline_only ? <p>通过独立 SSH 登录该节点，使用预置的校验工具。点击下方按钮取得当前版本的完整升级命令。</p> : <>
             <p>从可信设备取得该版本的归档摘要，并通过 SSH 放入校验工具。将 SHA256 和 PACKAGE 分别设为可信摘要和 HTTP 包地址，在原节点以 root 执行以下命令。</p>
@@ -645,14 +659,14 @@ function InstallDialog({ node, site, onClose, onRotated }: {
               <Input type="number" min={1} max={3600} value={interval} onChange={(e) => setInterval(e.target.value)} />
             </Field>
             <UpdaterOption skip={skipUpdater} onChange={setSkipUpdater} />
-            <div className="space-y-2">
+            {token !== null && <div className="space-y-2">
               <Label className="text-sm font-medium">安装命令</Label>
               <pre className="h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/40 p-3 text-xs leading-relaxed select-all">
                 {/* A node added before the hub kept tokens has nothing to show
                     until one is reissued. */}
                 {command || "旧版本创建的凭证不可读取，换发后显示"}
               </pre>
-            </div>
+            </div>}
           </>}
           <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
             <span>
@@ -661,7 +675,7 @@ function InstallDialog({ node, site, onClose, onRotated }: {
                 旧凭证和维护授权会失效。更新 Token 后，HTTPS 节点需重新配对升级器。
               </span>
             </span>
-            <Button variant="outline" size="sm" disabled={rotating} onClick={() => setConfirmRotate(true)}>
+            <Button variant="outline" size="sm" disabled={rotating || token === null} onClick={() => setConfirmRotate(true)}>
               换发
             </Button>
           </div>
@@ -782,6 +796,7 @@ function Nodes({ nodes, refresh, site, canProvision }: { nodes: Node[]; refresh:
 
       {installing && (
         <InstallDialog
+          key={installing.id}
           node={installing}
           site={site}
           onClose={() => setInstalling(null)}

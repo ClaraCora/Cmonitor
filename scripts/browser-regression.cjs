@@ -9,7 +9,7 @@ const dist = path.resolve(process.env.UX_DIST || path.join(__dirname, '../web-ad
 const output = path.resolve(process.env.UX_OUTPUT || path.join(__dirname, '../target/ux-evidence'))
 
 const metric = { uptime: 1000, cpu: 5, load: [0, 0, 0], mem_total: 1024, mem_used: 128, swap_total: 0, swap_used: 0, disk_total: 2048, disk_used: 256, net_rx: 10, net_tx: 20, total_rx: 1000, total_tx: 2000, month_rx: 100, month_tx: 200, tcp: 3, udp: 1, procs: 10 }
-const nodes = (mode === 'admin' ? [1, 2, 3, 4] : [1, 2]).map(id => ({ id, name: `测试节点 ${id}`, sort: id, public: true, online: true, country: 'SG', last_seen: Math.floor(Date.now()/1000), metrics: metric, hostname: 'fixture', ip: `198.51.100.${id}`, ipv4: '', ipv6: '', os: 'Linux', kernel: '', arch: 'x86_64', virt: 'kvm', cpu_name: 'Test CPU', cpu_cores: 2, mem_total: 1024, swap_total: 0, disk_total: 2048, agent_version: '1.2.0', price: 5, currency: 'USD', billing_cycle: 'monthly', expires_at: '2026-12-10', permanent: false, traffic_limit: 1024**3, traffic_mode: 'sum', traffic_reset_day: 1, total_rx: 1000, total_tx: 2000, month_rx: 100, month_tx: 200, month_start: '2026-11-01', day_rx: 10, day_tx: 20, traffic_incomplete: false, token: 'fixture-only', notify: true, muted_until: 0, remark: '', tags: '', website: 'https://example.com', pings: [{id: 1, name: '测试探测', latency: 20, updated_at: Math.floor(Date.now()/1000), samples: [20,21,19]}] }))
+const nodes = (mode === 'admin' ? [1, 2, 3, 4] : [1, 2]).map(id => ({ id, name: `测试节点 ${id}`, sort: id, public: true, online: true, country: 'SG', last_seen: Math.floor(Date.now()/1000), metrics: metric, hostname: 'fixture', ip: `198.51.100.${id}`, ipv4: '', ipv6: '', os: 'Linux', kernel: '', arch: 'x86_64', virt: 'kvm', cpu_name: 'Test CPU', cpu_cores: 2, mem_total: 1024, swap_total: 0, disk_total: 2048, agent_version: '1.2.0', price: 5, currency: 'USD', billing_cycle: 'monthly', expires_at: '2026-12-10', permanent: false, traffic_limit: 1024**3, traffic_mode: 'sum', traffic_reset_day: 1, total_rx: 1000, total_tx: 2000, month_rx: 100, month_tx: 200, month_start: '2026-11-01', day_rx: 10, day_tx: 20, traffic_incomplete: false, notify: true, muted_until: 0, remark: '', tags: '', website: 'https://example.com', pings: [{id: 1, name: '测试探测', latency: 20, updated_at: Math.floor(Date.now()/1000), samples: [20,21,19]}] }))
 const settings = { site_name: 'Monitor', retention_days: '7', public_page: 'on', visitor_card: 'on', notify_grace: '3', notify_traffic: '80', notify_expiry: '7', notify_disk_percent: '90', notify_disk_minutes: '10', notify_ping_failures: '3', notify_cooldown: '60', notify_login: 'on', notify_telegram_chat: '', notify_telegram_text: '{{title}}', notify_webhook_body: '{"text":"{{message}}"}', password_login: 'on' }
 const me = { authed: true, github: false, password_login: true, hub_version: 'test', site_name: 'Monitor', public_page: true, site: 'https://monitor.example.com', can_provision: true, admin_url: '/clara/nodes', visitor_card: true }
 const visitor = {
@@ -42,6 +42,7 @@ async function main() {
   let settingsFail = false, pingFail = false, outage = false, authed = true, restorePhase = 'applying', restoreId = ''
   let backupState = 'active', backupFail = false, backupError = '', backupStale = false
   const sockets = new Set(), timers = new Set(), writes = [], historyCalls = []
+  const tokenCalls = []
   const errors = []
   try {
     if (mode === 'admin') {
@@ -54,6 +55,11 @@ async function main() {
     await context.route('**/api/**', async route => {
       const req = route.request(), pathname = new URL(req.url()).pathname
       const fail = body => route.fulfill({status:503,body})
+      if (/^\/api\/nodes\/\d+\/token$/.test(pathname)) {
+        tokenCalls.push([pathname, req.method()])
+        if (tokenCalls.length === 1) return fail('模拟读取失败')
+        return route.fulfill({json: {token: req.method() === 'POST' ? 'fixture-rotated' : 'fixture-current'}})
+      }
       if (pathname === '/api/auth/session') return route.fulfill({status:authed ? 204 : 401})
       if (pathname === '/api/agent-upgrades' && req.method()==='GET') return route.fulfill({json:{target:'1.2.1',nodes:{1:'ready',2:'plaintext',3:'ready',4:'ready'},batch:null}})
       if (outage && pathname === '/api/nodes') return fail('模拟网络中断')
@@ -161,6 +167,20 @@ async function main() {
       const inventoryTable = page.getByRole('table', {name: '节点列表'})
       const httpActions = page.getByRole('group', {name: `${nodes[1].name} 操作`, exact: true})
       const blockedActions = page.getByRole('group', {name: `${nodes[2].name} 操作`, exact: true})
+      assert.equal(tokenCalls.length, 0, 'inventory views never fetch credentials')
+      await firstActions.getByRole('button', {name:'安装 Agent'}).click()
+      const install = page.getByRole('dialog').first()
+      await install.getByRole('button', {name:'重新读取'}).click()
+      await install.locator('pre').filter({hasText:'--token fixture-current'}).waitFor()
+      await install.getByRole('button', {name:'换发',exact:true}).click()
+      await page.getByRole('button', {name:'换发凭证',exact:true}).click()
+      await install.locator('pre').filter({hasText:'--token fixture-rotated'}).waitFor()
+      await install.getByRole('button', {name:'关闭',exact:true}).first().click()
+      await httpActions.getByRole('button', {name:'安装 Agent'}).click()
+      await page.getByRole('button', {name:'复制节点 Token'}).waitFor()
+      await page.getByRole('dialog').getByRole('button', {name:'关闭',exact:true}).first().click()
+      assert.deepEqual(tokenCalls, [['/api/nodes/1/token','GET'],['/api/nodes/1/token','GET'],
+        ['/api/nodes/1/token','POST'],['/api/nodes/2/token','GET']])
       for (const width of [320, 390, 767, 768, 1024, 1086, 1280, 1440]) {
         await page.setViewportSize({width, height: width < 768 ? 844 : 1000})
         await firstActions.waitFor()

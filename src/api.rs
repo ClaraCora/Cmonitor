@@ -200,15 +200,12 @@ fn node_view(
         Some(v) => v.clone(),
         None => Value::Null,
     };
-    // Address, private notes and the token never leave the panel. The token is
-    // included so the install command can be displayed without reissuing it.
     if full {
         view["hostname"] = json!(node.hostname);
         view["ip"] = json!(node.ip);
         view["ipv4"] = json!(node.ipv4);
         view["ipv6"] = json!(node.ipv6);
         view["remark"] = json!(node.remark);
-        view["token"] = json!(node.token);
         view["notify"] = json!(node.notify);
         view["muted_until"] = json!(node.muted_until);
         view["website"] = json!(node.website);
@@ -485,10 +482,8 @@ fn invalidate_snapshot(app: &App) {
 /// open to anonymous callers, and nothing once either ceases to hold.
 ///
 /// Both are checked every tick rather than at the handshake alone, because a
-/// socket outlives both answers. The admin frame carries every node's token in
-/// the clear, so one outliving its session would distribute credentials that
-/// survive revocation -- the same gap `reset_token` closes on the agent side by
-/// dropping its sender. The public frame is what an operator withdraws by
+/// socket outlives both answers. Private inventory should stop streaming when
+/// the administrator signs out. The public frame is what an operator withdraws by
 /// switching the status page off, and a socket opened a minute earlier would
 /// continue sending it for as long as the tab stayed open: `live_ws` refuses new
 /// anonymous connections from that moment and `nodes` answers them 401, leaving
@@ -926,8 +921,6 @@ pub async fn create_node(
     }
     let token = random_token();
     match app.db.create_node(&node, &token) {
-        // Usable immediately: the install command is readable from the node list,
-        // so adding and deploying require no reissue in between.
         Ok(id) => {
             invalidate_snapshot(&app);
             Json(json!({"id": id})).into_response()
@@ -1202,6 +1195,26 @@ pub async fn delete_node(_: Admin, State(app): State<Shared>, Path(id): Path<i64
     Json(json!({"ok": true})).into_response()
 }
 
+fn token_response(token: String) -> Response {
+    ([(header::CACHE_CONTROL, "private, no-store")], Json(json!({"token": token}))).into_response()
+}
+
+pub async fn install_token(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    if !provisioning_allowed(&app, &headers) {
+        return (StatusCode::FORBIDDEN, PROVISIONING_DENIED).into_response();
+    }
+    match app.db.node_token(id) {
+        Ok(Some(token)) => token_response(token),
+        Ok(None) => no_such_node(),
+        Err(e) => fail(e),
+    }
+}
+
 /// Issues a fresh token, invalidating the old one immediately.
 ///
 /// Always an explicit action: rotate a token believed to have leaked, then
@@ -1219,12 +1232,9 @@ pub async fn reset_token(_: Admin, State(app): State<Shared>, Path(id): Path<i64
     // untouched, because the session tag no longer matches.
     app.agents.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
     app.terminals.disconnect_node(id);
-    // The token is part of the admin frame, which would otherwise continue to
-    // display an install command for the credential just retired.
+    // The node is now disconnected.
     invalidate_snapshot(&app);
-    // The token alone: the panel builds the command, and one place needs to know
-    // its form.
-    Json(json!({"token": token})).into_response()
+    token_response(token)
 }
 
 pub async fn patch_traffic(
@@ -1587,12 +1597,6 @@ pub async fn db_restore(
     }
     match outcome {
         Ok(()) => {
-            // Agents authenticate at the handshake, and the tokens they hold may
-            // now belong to different nodes, or to none. Dropping the senders ends
-            // those loops; each reconnects against the restored database.
-            app.agents.write().unwrap_or_else(|e| e.into_inner()).clear();
-            app.terminals.disconnect_all();
-            invalidate_snapshot(&app);
             let cookie = match app.db.drop_all_sessions().and_then(|()| issue_session(&app, &headers)) {
                 Ok(cookie) => cookie,
                 Err(e) => return fail(e),
@@ -1601,6 +1605,16 @@ pub async fn db_restore(
         }
         Err(e) => bad(&format!("{e:#}")),
     }
+}
+
+/// The SQLite copy commits atomically, with old logins already removed. Retire
+/// in-memory sessions immediately after commit, before any fallible cleanup.
+fn apply_checked_backup(app: &App, source: &str) -> anyhow::Result<()> {
+    app.db.restore_from(source)?;
+    app.agents.write().unwrap_or_else(|e| e.into_inner()).clear();
+    app.terminals.disconnect_all();
+    invalidate_snapshot(app);
+    Ok(())
 }
 
 async fn restore(app: &Shared, path: &str) -> Result<(), anyhow::Error> {
@@ -1612,7 +1626,7 @@ async fn restore(app: &Shared, path: &str) -> Result<(), anyhow::Error> {
         app.db.check_backup(&source)?;
         let safety = format!("{}.before-restore-{}.db", app.db.file(), &random_token()[..16]);
         app.db.backup_into(&safety)?;
-        app.db.restore_from(&source)
+        apply_checked_backup(&app, &source)
     })
     .await?
 }
@@ -1725,12 +1739,7 @@ pub async fn restore_apply(_: Admin, State(app): State<Shared>, Path(id): Path<S
             let safety = format!("{}.before-restore-{operation}.db", worker.db.file());
             worker.db.backup_into(&safety)?;
             record_restore(&worker, &operation, "applying")?;
-            worker.db.restore_from(&source)?;
-            worker.db.drop_all_sessions()?;
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{source}{suffix}"));
-            }
-            Ok(())
+            apply_checked_backup(&worker, &source)
         })
         .await;
         for suffix in ["", "-wal", "-shm"] {
@@ -1742,9 +1751,6 @@ pub async fn restore_apply(_: Admin, State(app): State<Shared>, Path(id): Path<S
             tracing::warn!("restore {id} failed: {result:?}");
             "failed"
         };
-        app.agents.write().unwrap_or_else(|e| e.into_inner()).clear();
-        app.terminals.disconnect_all();
-        invalidate_snapshot(&app);
         if let Err(e) = record_restore(&app, &id, phase) {
             tracing::warn!("restore status write failed: {e:#}");
         }
@@ -2441,6 +2447,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    async fn wait_restore(app: &Shared, id: &str, expected: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let status = restore_status(State(app.clone()), Path(id.into())).await;
+                let bytes = axum::body::to_bytes(status.into_body(), 1024).await.unwrap();
+                let result: Value = serde_json::from_slice(&bytes).unwrap();
+                if matches!(result["phase"].as_str(), Some("complete" | "failed")) {
+                    assert_eq!(result["phase"], expected);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("restore did not finish");
+    }
+
     #[tokio::test]
     async fn staged_restore_never_applies_until_commit_and_exposes_a_durable_result() {
         let _restore = RESTORE_TESTS.lock().await;
@@ -2448,11 +2471,33 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let live = dir.join("live.db").to_string_lossy().into_owned();
         let app = std::sync::Arc::new(App::for_test(Db::open(&live).unwrap()));
-        node(&app, "before", true);
+        let before = node(&app, "before", true);
         app.db.create_session("revoked-from-backup", chrono::Utc::now().timestamp() + 3600).unwrap();
         let copy = dir.join("copy.db").to_string_lossy().into_owned();
         app.db.backup_into(&copy).unwrap();
         node(&app, "after", true);
+        let mut agent = connect(&app, before, json!({}));
+        let terminal = app.terminals.connect_for_restore_test(before, "revoked-from-backup");
+        // Neither validation nor a safety-copy failure commits the staged database.
+        for valid in [false, true] {
+            let failed_id = &random_token()[..32];
+            let upload = format!("{live}.upload-{failed_id}");
+            if valid {
+                std::fs::copy(&copy, &upload).unwrap();
+                std::fs::create_dir(format!("{live}.before-restore-{failed_id}.db")).unwrap();
+            } else {
+                std::fs::write(upload, b"invalid backup").unwrap();
+            }
+            assert_eq!(
+                restore_apply(Admin, State(app.clone()), Path(failed_id.into())).await.status(),
+                StatusCode::ACCEPTED
+            );
+            wait_restore(&app, failed_id, "failed").await;
+            assert_eq!(app.db.nodes().unwrap().len(), 2);
+            assert!(app.db.session_valid("revoked-from-backup"));
+            assert!(!terminal.has_changed().unwrap());
+            assert_eq!(agent.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
+        }
         let bytes = std::fs::read(&copy).unwrap();
         let id = &random_token()[..32];
         let mut headers = HeaderMap::new();
@@ -2469,16 +2514,9 @@ mod tests {
         assert_eq!(app.db.nodes().unwrap().len(), 2, "upload alone cannot replace data");
         let applied = restore_apply(Admin, State(app.clone()), Path(id.to_string())).await;
         assert_eq!(applied.status(), StatusCode::ACCEPTED);
-        for _ in 0..200 {
-            let status = restore_status(State(app.clone()), Path(id.to_string())).await;
-            let body = axum::body::to_bytes(status.into_body(), 1024).await.unwrap();
-            let phase: Value = serde_json::from_slice(&body).unwrap();
-            if phase["phase"] == "complete" {
-                break;
-            }
-            assert_ne!(phase["phase"], "failed");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        wait_restore(&app, id, "complete").await;
+        assert!(terminal.has_changed().is_err());
+        assert!(agent.recv().await.is_none());
         assert_eq!(app.db.nodes().unwrap().len(), 1);
         assert!(!app.db.session_valid("revoked-from-backup"));
         assert!(std::path::Path::new(&format!("{live}.before-restore-{id}.db")).is_file());
@@ -2873,6 +2911,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_an_install_token_is_scoped_noncacheable_and_preserves_the_agent() {
+        let app = std::sync::Arc::new(app());
+        let id = node(&app, "first", true);
+        node(&app, "second", true);
+        let mut rx = connect(&app, id, json!({}));
+        let read = |id, headers| install_token(Admin, State(app.clone()), Path(id), headers);
+        assert_eq!(read(id, HeaderMap::new()).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(read(999, domain_headers()).await.status(), StatusCode::NOT_FOUND);
+        let response = read(id, domain_headers()).await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        let bytes = axum::body::to_bytes(response.into_body(), 2048).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"token":"token-of-first"}));
+        assert_eq!(app.db.node_by_token("token-of-first").unwrap(), Some(id));
+        assert_eq!(rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty));
+    }
+
+    #[tokio::test]
     async fn rotating_a_token_closes_the_session_the_old_one_opened() {
         let app = std::sync::Arc::new(app());
         let id = node(&app, "n", true);
@@ -2967,7 +3022,7 @@ mod tests {
 
     /// A stream outlives the request that opened it, so everything the handshake
     /// tested must be re-read rather than captured -- both answers, not one. The
-    /// admin frame carries every node's token in the clear, and the public frame
+    /// admin frame carries private inventory, and the public frame
     /// is what switching the status page off is meant to withdraw; a socket
     /// surviving either decision would continue sending what was withdrawn.
     #[test]
@@ -3030,9 +3085,10 @@ mod tests {
         let row = &panel["nodes"][0];
         assert_eq!(row["name"], "private-node");
         assert_eq!(row["mem_total"], 1024);
-        assert!(row["token"].is_string() && row["metrics"].is_null());
+        assert!(row.get("token").is_none() && row["metrics"].is_null());
         assert_eq!(row["pings"], json!([]));
         let full = read(Audience::Admin);
+        assert!(full["nodes"][0].get("token").is_none());
         assert_eq!(full["nodes"][0]["metrics"]["cpu"], 21);
         assert_eq!(full["nodes"][0]["pings"].as_array().unwrap().len(), 1);
         let public = read(inventory.audience(false));
@@ -3102,7 +3158,9 @@ mod tests {
             (seq, serde_json::from_str::<Value>(&frame).unwrap())
         };
         let (seq, _) = read(false, None);
-        let (admin_seq, _) = read(true, None);
+        let (admin_seq, initial) = read(true, None);
+        assert!(!initial.to_string().contains("token-of-"));
+        node(&app, "new", false); // Force a whole node into the administrator delta.
         app.db
             .update_node(
                 hidden,
@@ -3121,6 +3179,7 @@ mod tests {
         let (_, admin) = read(true, Some(admin_seq));
         assert!(admin.to_string().contains("admin-only-host"));
         assert!(admin.to_string().contains("private name"));
+        assert!(!admin.to_string().contains("token-of-"));
     }
 
     #[test]

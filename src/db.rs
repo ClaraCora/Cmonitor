@@ -567,10 +567,6 @@ pub struct Node {
     pub notify: bool,
     #[serde(default)]
     pub down_since: i64,
-    /// What the agent authenticates with. Readable so the panel can display an
-    /// install command on demand; it never leaves the admin view.
-    #[serde(default)]
-    pub token: String,
 }
 
 fn yes() -> bool {
@@ -1144,6 +1140,11 @@ impl Db {
             conn.execute("DELETE FROM alert_state WHERE key LIKE ?1", [format!("{prefix}:{id}:%")])?;
         }
         Ok(conn.execute("DELETE FROM node WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Only the installation dialog needs the credential. Keep it out of Node.
+    pub fn node_token(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.conn().query_row("SELECT token FROM node WHERE id=?", [id], |r| r.get(0)).optional()?)
     }
 
     /// Replaces a node's token, which immediately locks out the old one. False
@@ -2174,7 +2175,6 @@ fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
         last_seen: n("last_seen"),
         notify: n("notify") != 0,
         down_since: n("down_since"),
-        token: s("token"),
     }
 }
 
@@ -2446,7 +2446,8 @@ mod tests {
         assert_eq!(db.metrics(kept, 0, 60).unwrap()[0]["cpu"], 7.0, "the reader sees the restored file");
         let back = db.nodes().unwrap();
         assert_eq!(back.len(), 1);
-        assert_eq!((back[0].name.as_str(), back[0].token.as_str()), ("backed-up", "token-kept"));
+        assert_eq!(back[0].name, "backed-up");
+        assert_eq!(db.node_token(back[0].id).unwrap().as_deref(), Some("token-kept"));
         assert!(db.node_by_token("token-after").unwrap().is_none(), "the row made after the copy is gone");
 
         // The connection remains the hub's: it can write, it is on the schema this
@@ -3065,11 +3066,11 @@ mod tests {
 
         // Readable, so the panel can display the install command without issuing a
         // new token.
-        assert_eq!(db.node(id).unwrap().unwrap().token, "first-token");
+        assert_eq!(db.node_token(id).unwrap().as_deref(), Some("first-token"));
         assert_eq!(db.node_by_token("first-token").unwrap(), Some(id));
 
         db.reset_token(id, "second-token").unwrap();
-        assert_eq!(db.node(id).unwrap().unwrap().token, "second-token");
+        assert_eq!(db.node_token(id).unwrap().as_deref(), Some("second-token"));
         assert_eq!(db.node_by_token("second-token").unwrap(), Some(id));
         assert_eq!(db.node_by_token("first-token").unwrap(), None, "the old token stops working");
     }

@@ -60,6 +60,12 @@ impl Registry {
         Some(rx)
     }
 
+    #[cfg(test)]
+    pub(crate) fn connect_for_restore_test(&self, node: i64, session: &str) -> watch::Receiver<bool> {
+        let (tx, _) = mpsc::channel(1);
+        self.insert("fixture".into(), node, 7, session.into(), tx).unwrap()
+    }
+
     pub fn revoke_invalid(&self, db: &Db) {
         self.0
             .lock()

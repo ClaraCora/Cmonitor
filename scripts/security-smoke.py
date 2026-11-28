@@ -244,6 +244,7 @@ def main():
 
             assert api("/api/me", cookie=cookie)[1]["hub_version"]
             assert api("/api/me")[1]["hub_version"] is None
+            assert api("/api/nodes/1/token")[0] == 401
             assert api("/api/settings", {"password_login": "off"}, cookie, method="PUT")[0] == 400
             assert api("/api/settings", {"site_name": "blocked"}, cookie, "http://evil.example.com", "PUT")[0] == 403
             assert api("/api/auth/logout", {}, cookie, None)[0] == 403

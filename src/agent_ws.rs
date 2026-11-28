@@ -546,7 +546,15 @@ fn report_session(
     // baseline.
     let number = |v: &serde_json::Value| v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0);
     anyhow::ensure!(metrics.is_object(), "report must be an object");
-    let mut complete = metrics.get("boot_id").is_some_and(|v| !v.is_null());
+    // The Agent may suffix its kernel boot ID with a network configuration hash.
+    // Older Agents without an ID still use the fallback accounting baseline.
+    let boot_id = metrics
+        .get("boot_id")
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_graphic()));
+    let counter = |k: &str| metrics.get(k).and_then(|v| v.as_i64()).filter(|n| *n >= 0);
+    let counters = counter("net_rx_total").zip(counter("net_tx_total"));
+    let mut complete = boot_id.is_some() && counters.is_some();
     for key in numeric_fields() {
         if let Some(value) = metrics.get(key) {
             anyhow::ensure!(number(value), "invalid report field {key}");
@@ -570,15 +578,13 @@ fn report_session(
     // the absence of a baseline. An agent sending no boot_id -- an older build,
     // or a host without the file -- would otherwise realign on every report and
     // never book a byte.
-    let boot_id = metrics.get("boot_id").and_then(|v| v.as_str()).filter(|b| !b.is_empty()).unwrap_or("-");
+    let boot_id = boot_id.unwrap_or("-");
     // No reading is not a reading of zero; see `accumulate`. Anything that is
     // not a non-negative i64 is likewise no reading -- a u64 beyond the signed
     // range, a float, or a negative value. Negatives are rejected above and must
     // not survive here either: `accumulate` stores whatever it receives as the
     // next baseline, and a negative baseline would make the following report's
     // delta the counter plus its magnitude.
-    let counter = |k: &str| metrics.get(k).and_then(|v| v.as_i64()).filter(|n| *n >= 0);
-    let counters = counter("net_rx_total").zip(counter("net_tx_total"));
     let traffic = app.db.accumulate(node_id, boot_id, counters)?;
 
     // The UI displays the hub's accumulated figures, so they are folded into the
@@ -731,6 +737,21 @@ mod tests {
             incomplete.as_object_mut().unwrap().remove(key);
             report(&app, id, incomplete).unwrap();
             assert!(!app.agents.read().unwrap()[&id].rollout.reported, "missing {key}");
+        }
+        for value in [json!(true), json!(""), json!("  "), json!("b".repeat(129)), json!(null)] {
+            let mut incomplete = full.clone();
+            incomplete["boot_id"] = value;
+            report(&app, id, incomplete).unwrap();
+            assert!(!app.agents.read().unwrap()[&id].rollout.reported);
+        }
+        for field in ["net_rx_total", "net_tx_total"] {
+            for value in [json!(0.5), json!(u64::MAX)] {
+                let mut incomplete = full.clone();
+                incomplete[field] = value;
+                report(&app, id, incomplete).unwrap();
+                assert!(!app.agents.read().unwrap()[&id].rollout.reported, "{field}");
+            }
+            full[field] = json!(0);
         }
         // A JSON-RPC method may be escaped even though agents normally send it verbatim.
         let frame = format!(r#"{{"method":"\u0072eport","params":{full}}}"#);

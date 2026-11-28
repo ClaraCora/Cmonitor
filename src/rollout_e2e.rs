@@ -67,6 +67,7 @@ async fn canary_then_nineteen_workers() {
         .route("/api/agent/upgrade", post(rollout::poll))
         .route("/api/agent-upgrades", get(rollout::status).post(rollout::start))
         .route("/api/nodes", get(api::nodes).post(api::create_node))
+        .route("/api/nodes/{id}/token", get(api::install_token))
         .route("/api/nodes/{id}/maintenance", post(maintenance::policy))
         .route("/api/nodes/{id}/maintenance/pair-command", post(pairing::issue))
         .route("/api/nodes/{id}/maintenance/redeem", post(pairing::redeem))

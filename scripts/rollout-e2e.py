@@ -53,7 +53,8 @@ def wait(check, label):
 class FixtureNode:
     def __init__(self, item, root, canary):
         self.id = item['id']
-        self.token = item['token']
+        assert 'token' not in item
+        self.token = admin(f'/api/nodes/{self.id}/token')['token']
         self.root = root / str(self.id)
         self.root.mkdir()
         self.binary = self.root / 'monitor-agent'
@@ -180,6 +181,13 @@ def run():
         assert all(n.restarts == 0 for n in fleet)
 
         first.worker.once()
+        partial = dict(METRICS, net_rx_total=0.5, uptime=41)
+        first.channel.send({'method': 'report', 'params': partial})
+        wait(lambda: any(row['id'] == first.id and (row['metrics'] or {}).get('uptime') == 41
+                         for row in admin('/api/nodes')['nodes']), 'canary partial report visible on dashboard')
+        list(group.map(lambda n: n.worker.once(), followers))
+        assert [i['status'] for i in overview()['batch']['items']] == ['observing'] + ['queued'] * 19
+        assert all(n.restarts == 0 for n in followers)
         first.channel.send({'method': 'report', 'params': METRICS})
         wait(lambda: [i['status'] for i in overview()['batch']['items']] == ['verified'] + ['ready'] * 19,
              'the original canary to report the pinned version and release every follower')
