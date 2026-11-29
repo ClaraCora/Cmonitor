@@ -12,3 +12,5 @@ IOSchedulingClass=idle
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/monitor/data /opt/monitor/backups

@@ -521,6 +521,7 @@ impl LiveOptions {
 /// costs no more than a send.
 pub async fn live_ws(
     State(app): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     Query(options): Query<LiveOptions>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
@@ -539,12 +540,47 @@ pub async fn live_ws(
     let Ok(permit) = gate.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "too many live connections, try again").into_response();
     };
+    let source = if session.is_none() {
+        let Some(slot) = PublicViewer::acquire(client_ip(&headers, peer.ip())) else {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        };
+        Some(slot)
+    } else {
+        None
+    };
     upgrade.read_buffer_size(SOCKET_BUFFER).max_message_size(MAX_FRAME).max_frame_size(MAX_FRAME).on_upgrade(
         move |socket| async move {
+            let _source = source;
             let _permit = permit;
             stream_live(app, socket, session, options).await;
         },
     )
+}
+
+struct PublicViewer(std::net::IpAddr);
+static VIEWERS: std::sync::LazyLock<std::sync::Mutex<HashMap<std::net::IpAddr, u16>>> =
+    std::sync::LazyLock::new(Default::default);
+impl PublicViewer {
+    fn acquire(ip: std::net::IpAddr) -> Option<Self> {
+        let mut viewers = VIEWERS.lock().unwrap_or_else(|e| e.into_inner());
+        let count = viewers.entry(ip).or_default();
+        if *count >= 24 {
+            return None;
+        }
+        *count += 1;
+        Some(Self(ip))
+    }
+}
+impl Drop for PublicViewer {
+    fn drop(&mut self) {
+        let mut viewers = VIEWERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = viewers.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                viewers.remove(&self.0);
+            }
+        }
+    }
 }
 
 static PUBLIC_STREAMS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
@@ -1560,6 +1596,15 @@ pub async fn db_restore(
     }
 
     if let Some(id) = operation {
+        if headers.contains_key("x-cmonitor-identity-preview") {
+            let db = app.clone();
+            return match tokio::task::spawn_blocking(move || db.db.restore_unmatched(&path)).await {
+                Ok(Ok(ids)) => {
+                    Json(json!({"operation":id,"phase":"uploaded","unmatched":ids})).into_response()
+                }
+                _ => bad("无法读取备份中的节点身份"),
+            };
+        }
         return Json(json!({"operation":id,"phase":"uploaded"})).into_response();
     }
 

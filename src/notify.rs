@@ -477,19 +477,46 @@ pub fn send(app: &App, mut note: Note) {
 }
 
 pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(2));
-    loop {
-        tokio::select! { _ = ticker.tick() => {}, item = inbox.recv() => { if item.is_none() { return; } } }
-        if let Err(e) = deliver_due(&app).await {
-            warn!("notification delivery failed: {e:#}");
+    let wake = tokio::sync::Notify::new();
+    let app_ref = &app;
+    let wake_ref = &wake;
+    let lane = |name| async move {
+        loop {
+            let wait = match deliver_channel(app_ref, name).await {
+                Ok(wait) => wait,
+                Err(e) => {
+                    warn!("notification delivery failed: {e:#}");
+                    2
+                }
+            };
+            if wait > 2 {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+            } else {
+                tokio::select! { _=wake_ref.notified()=>{}, _=tokio::time::sleep(Duration::from_secs(2))=>{} }
+            }
         }
-    }
+    };
+    tokio::select! { _=lane("telegram")=>{}, _=lane("webhook")=>{},
+    _=async { while inbox.recv().await.is_some() { wake.notify_waiters(); } }=>{} }
 }
 
+#[cfg(test)]
 async fn deliver_due(app: &App) -> Result<()> {
-    for (id, name, payload, attempts) in app.db.due_notifications(Utc::now().timestamp())? {
-        let note: Note = serde_json::from_str(&payload)?;
-        let configured = channels(app);
+    tokio::try_join!(deliver_channel(app, "telegram"), deliver_channel(app, "webhook"))?;
+    Ok(())
+}
+
+async fn deliver_channel(app: &App, name: &str) -> Result<u64> {
+    let due = app.db.due_channel(Utc::now().timestamp(), name)?;
+    if due.is_empty() {
+        return Ok(2);
+    }
+    let configured = channels(app);
+    for (id, name, payload, attempts) in due {
+        let Ok(note) = serde_json::from_str::<Note>(&payload) else {
+            app.db.finish_notification(&id, &name, "failed", "已存通知格式错误", 0)?;
+            continue;
+        };
         let Some(channel) = configured.iter().find(|c| c.name() == name) else {
             app.db.finish_notification(&id, &name, "failed", "通知渠道已移除，请配置后重试", 0)?;
             continue;
@@ -502,10 +529,13 @@ async fn deliver_due(app: &App) -> Result<()> {
                 let status = if !f.retry || attempts + 1 >= ATTEMPTS { "failed" } else { "pending" };
                 let next = Utc::now().timestamp() + (10_i64 * 2_i64.pow(attempts.min(8) as u32)).min(3600);
                 app.db.finish_notification(&id, &name, status, &reason, next)?;
+                if f.retry {
+                    return Ok((next - Utc::now().timestamp()).clamp(2, 60) as u64);
+                }
             }
         }
     }
-    Ok(())
+    Ok(2)
 }
 
 pub async fn history(_: Admin, State(app): State<Shared>) -> Response {

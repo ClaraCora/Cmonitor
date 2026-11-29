@@ -2,6 +2,14 @@
 //! notifications. A single long-lived connection on which either end may speak
 //! first, with self-describing frames readable via curl or a browser console.
 
+mod limits;
+use limits::Kind;
+pub(crate) use limits::Limits;
+
+fn admit(app: &App, id: i64, kind: Kind, cost: u32) -> bool {
+    app.agent_limits.lock().unwrap_or_else(|e| e.into_inner()).take(id, kind, cost, Instant::now())
+}
+
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -202,9 +210,21 @@ pub async fn handler(
         // The same response whether the token is malformed or merely unknown.
         return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
     };
+    if let Some(bound) = headers.get("x-cmonitor-offline-node") {
+        if bound.to_str().ok().and_then(|s| s.parse::<i64>().ok()) != Some(node_id)
+            || crate::forwarded_proto(&headers) != Some("http")
+            || !crate::maintenance::offline(&app.db.conn(), node_id).unwrap_or(false)
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    if !admit(&app, node_id, Kind::Connect, 1) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     let ip = client_ip(&headers, peer.ip()).to_string();
     let token = token.to_owned();
-    let tls = crate::forwarded_proto(&headers) == Some("https");
+    let tls = crate::auth::behind_local_proxy(peer.ip().to_canonical())
+        && crate::forwarded_proto(&headers) == Some("https");
 
     upgrade
         .read_buffer_size(crate::api::SOCKET_BUFFER)
@@ -257,6 +277,9 @@ async fn serve(
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.tick().await; // The first tick completes immediately.
     let mut last_frame = Instant::now();
+    let mut pending = VecDeque::new();
+    let mut drain = tokio::time::interval(Duration::from_millis(500));
+    drain.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -278,6 +301,14 @@ async fn serve(
                 }
                 send_frame(&mut socket, Message::Ping(Vec::new().into()), &mut cancelled).await?;
             }
+            _ = drain.tick(), if !pending.is_empty() => {
+                if admit(&app, node_id, Kind::Report, 1) {
+                    let metrics = pending.pop_front().unwrap();
+                    if let Err(e) = tokio::task::block_in_place(|| report_session(&app,node_id,metrics,Some(session))) {
+                        if admit(&app,node_id,Kind::Other,1) { warn!("node {node_id}: {e:#}"); }
+                    }
+                }
+            }
             inbound = socket.recv() => {
                 last_frame = Instant::now();
                 match inbound {
@@ -286,14 +317,23 @@ async fn serve(
                 // would park every worker thread on that lock and starve the rest
                 // of the runtime -- the panel, the public page, the shutdown
                 // signal.
-                Some(Ok(Message::Text(text))) =>
-                    match tokio::task::block_in_place(|| dispatch_session(&app, node_id, &ip, &text, Some(session))) {
-                    Ok(true) => locate(app.clone(), node_id, ip.clone()),
-                    Ok(false) => {}
-                    Err(e) => warn!("node {node_id} sent an unusable message: {e:#}"),
-                },
                 Some(Ok(Message::Close(_))) | None => break Ok(()),
-                Some(Ok(_)) => {}
+                Some(Ok(frame)) => {
+                    while !admit(&app,node_id,Kind::Wire,1 + (match &frame { Message::Text(t)=>t.len(),Message::Binary(b)=>b.len(), _=>0 }/4096) as u32) {
+                        // Apply socket backpressure before decoding or touching SQLite.
+                        tokio::time::sleep(Duration::from_millis(8)).await;
+                        anyhow::ensure!(!*cancelled.borrow(), "session replaced");
+                    }
+                    if let Message::Text(text) = frame {
+                        let result = tokio::task::block_in_place(|| dispatch_limited(&app,node_id,&ip,&text,session,&mut pending));
+                        match result {
+                            Ok(true) => locate(app.clone(),node_id,ip.clone()),
+                            Ok(false) => {}
+                            Err(e) if admit(&app,node_id,Kind::Other,1) => warn!("node {node_id} sent an unusable message: {e:#}"),
+                            Err(_) => {}
+                        }
+                    }
+                }
                 Some(Err(e)) => break Err(e.into()),
                 }
             }
@@ -347,9 +387,53 @@ fn release(app: &App, node_id: i64, session: u64) -> bool {
 /// see `locate`.
 #[cfg(test)]
 fn dispatch(app: &App, node_id: i64, ip: &str, text: &str) -> Result<bool> {
-    dispatch_session(app, node_id, ip, text, None)
+    dispatch_rpc(app, node_id, ip, text, None, serde_json::from_str(text)?)
 }
-fn dispatch_session(app: &App, node_id: i64, ip: &str, text: &str, session: Option<u64>) -> Result<bool> {
+fn dispatch_limited(
+    app: &App,
+    node_id: i64,
+    ip: &str,
+    text: &str,
+    session: u64,
+    pending: &mut VecDeque<serde_json::Value>,
+) -> Result<bool> {
+    let rpc: Rpc = serde_json::from_str(text)?;
+    let kind = match rpc.method.as_ref() {
+        "hello" => Kind::Hello,
+        "report" => Kind::Report,
+        "ping.result" => Kind::Probe,
+        "terminal.ready" | "terminal.output" | "terminal.error" | "terminal.exit" => Kind::Terminal,
+        _ => Kind::Other,
+    };
+    let mut rpc = rpc;
+    if matches!(kind, Kind::Report) {
+        if pending.back().is_some_and(|last| last.get("boot_id") == rpc.params.get("boot_id")) {
+            pending.pop_back();
+        }
+        if pending.len() == 2 {
+            pending.pop_front();
+        }
+        pending.push_back(rpc.params);
+        if !admit(app, node_id, kind, 1) {
+            return Ok(false);
+        }
+        rpc.params = pending.pop_front().unwrap();
+    } else if !admit(app, node_id, kind, 1) {
+        if matches!(kind, Kind::Terminal) {
+            app.terminals.disconnect_node(node_id);
+        }
+        return Ok(false);
+    }
+    dispatch_rpc(app, node_id, ip, text, Some(session), rpc)
+}
+fn dispatch_rpc(
+    app: &App,
+    node_id: i64,
+    ip: &str,
+    text: &str,
+    session: Option<u64>,
+    rpc: Rpc,
+) -> Result<bool> {
     if let Some(session) = session {
         anyhow::ensure!(
             app.agents
@@ -360,7 +444,6 @@ fn dispatch_session(app: &App, node_id: i64, ip: &str, text: &str, session: Opti
             "agent session replaced"
         );
     }
-    let rpc: Rpc = serde_json::from_str(text)?;
     match rpc.method.as_ref() {
         "terminal.ready" | "terminal.output" | "terminal.error" | "terminal.exit" => {
             if let Some(session) = session {
@@ -433,7 +516,7 @@ fn dispatch_session(app: &App, node_id: i64, ip: &str, text: &str, session: Opti
                 }
             }
         }
-        other => debug!("node {node_id} sent unknown method {other}"),
+        _ => {}
     }
     Ok(false)
 }
@@ -548,6 +631,18 @@ fn report_session(
     anyhow::ensure!(metrics.is_object(), "report must be an object");
     // The Agent may suffix its kernel boot ID with a network configuration hash.
     // Older Agents without an ID still use the fallback accounting baseline.
+    // Keep small scalar extensions for older dashboards, but never retain
+    // arbitrary nested documents in the live snapshot.
+    let mut extensions = 0;
+    metrics.as_object_mut().unwrap().retain(|key, value| {
+        if report_fields().any(|known| known == key) {
+            return true;
+        }
+        extensions += 1;
+        extensions <= 16
+            && key.len() <= 64
+            && (value.is_number() || value.is_boolean() || value.as_str().is_some_and(|s| s.len() <= 128))
+    });
     let boot_id = metrics
         .get("boot_id")
         .and_then(|v| v.as_str())
@@ -721,6 +816,36 @@ mod tests {
                        "mem_used": 100, "net_rx_total": rx, "net_tx_total": tx}
         })
         .to_string()
+    }
+
+    #[test]
+    fn noisy_node_cannot_consume_another_nodes_report_or_probe_budget() {
+        let app = app();
+        let (noisy, _keep) = connect(&app);
+        let other =
+            app.db.create_node(&Node { name: "other".into(), ..Default::default() }, "other-token").unwrap();
+        app.agents.write().unwrap().insert(other, Agent::new(2, mpsc::channel(4).0));
+        let mut pending = VecDeque::new();
+        for tick in 0..48 {
+            dispatch_limited(&app, noisy, "local", &report_json("a", tick, 0), 1, &mut pending).unwrap();
+        }
+        assert_eq!(pending.len(), 1);
+        assert_eq!(app.db.all_traffic()[&noisy].total_rx, 3);
+        dispatch_limited(&app, other, "local", &report_json("b", 10, 0), 2, &mut VecDeque::new()).unwrap();
+        let first = app.agents.read().unwrap()[&other].last_seen;
+        assert!(admit(&app, noisy, Kind::Probe, 1));
+        app.agents.write().unwrap().insert(noisy, Agent::new(3, mpsc::channel(4).0));
+        assert!(!admit(&app, noisy, Kind::Report, 1), "reconnect must not replenish the budget");
+        std::thread::sleep(Duration::from_millis(1050));
+        dispatch_limited(&app, other, "local", &report_json("b", 35, 0), 2, &mut VecDeque::new()).unwrap();
+        assert!(app.agents.read().unwrap()[&other].last_seen > first);
+        assert_eq!(app.db.all_traffic()[&other].total_rx, 25);
+        // Reconnect discards the retired session's queue. Its next cumulative
+        // reading still covers all bytes observed since the last accepted sample.
+        pending.clear();
+        dispatch_limited(&app, noisy, "local", &report_json("a", 50, 0), 3, &mut pending).unwrap();
+        dispatch_limited(&app, noisy, "local", &report_json("new-boot", 4000, 0), 3, &mut pending).unwrap();
+        assert_eq!(app.db.all_traffic()[&noisy].total_rx, 50);
     }
 
     #[test]
@@ -1128,8 +1253,9 @@ mod tests {
         connect(2);
         assert!(!release(&app, id, 1), "a stale session must release nothing");
         assert!(live(), "the reconnected agent stays online");
-        let frame =
-            |session, bytes| dispatch_session(&app, id, "ip", &report_json("boot", bytes, 0), Some(session));
+        let frame = |session, bytes| {
+            dispatch_limited(&app, id, "ip", &report_json("boot", bytes, 0), session, &mut VecDeque::new())
+        };
         frame(2, 100).unwrap();
         assert!(frame(1, 10_000).is_err(), "a retired socket must not write traffic");
         frame(2, 200).unwrap();

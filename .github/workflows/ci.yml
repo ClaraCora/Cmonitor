@@ -70,6 +70,8 @@ jobs:
           persist-credentials: false
       - name: Build Hub regression binary
         run: cargo build --locked
+      - name: Verify independent per-node reporting on loopback
+        run: python3 scripts/test-ingress.py target/debug/monitor-hub
       - name: Check offline upgrade and rollback on both init systems
         run: python3 scripts/test-installers.py
       - name: Check Alpine reinstallation and maintenance pairing with BusyBox

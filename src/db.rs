@@ -1,6 +1,7 @@
 //! SQLite storage. Short operations share one writer. Long history scans use a
 //! separate WAL reader on file-backed databases so reports can keep committing.
 
+mod restore_credentials;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
@@ -243,6 +244,7 @@ CREATE TABLE IF NOT EXISTS visitor_log (
 "#;
 
 const EXTRA_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS report_token_history (digest TEXT PRIMARY KEY, node INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS upgrade_batch (
  id INTEGER PRIMARY KEY AUTOINCREMENT, epoch TEXT NOT NULL, target TEXT NOT NULL, created INTEGER NOT NULL,
  status TEXT NOT NULL DEFAULT 'running', reason TEXT NOT NULL DEFAULT ''
@@ -292,7 +294,8 @@ CREATE TABLE IF NOT EXISTS alert_state (
  key TEXT PRIMARY KEY, value INTEGER NOT NULL
 );
 "#;
-const EXTRA_TABLES: [&str; 10] = [
+const EXTRA_TABLES: [&str; 11] = [
+    "report_token_history",
     "node_maintenance",
     "upgrade_worker",
     "upgrade_batch",
@@ -1013,10 +1016,17 @@ impl Db {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn due_notifications(&self, now: i64) -> Result<Vec<(String, String, String, i64)>> {
+        let mut all = self.due_channel(now, "telegram")?;
+        all.extend(self.due_channel(now, "webhook")?);
+        Ok(all)
+    }
+    pub fn due_channel(&self, now: i64, channel: &str) -> Result<Vec<(String, String, String, i64)>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT e.id,d.channel,e.payload,d.attempts FROM notification_delivery d JOIN notification_event e ON e.id=d.event_id WHERE d.status='pending' AND d.next_attempt_at<=?1 ORDER BY d.next_attempt_at,e.created_at LIMIT 16")?;
-        let rows = stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let mut stmt = conn.prepare("SELECT e.id,d.channel,e.payload,d.attempts FROM notification_delivery d JOIN notification_event e ON e.id=d.event_id WHERE d.status='pending' AND d.next_attempt_at<=?1 AND d.channel=?2 ORDER BY d.next_attempt_at,e.created_at LIMIT 16")?;
+        let rows =
+            stmt.query_map(params![now, channel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1127,6 +1137,7 @@ impl Db {
     /// False when no node has this id.
     pub fn delete_node(&self, id: i64) -> Result<bool> {
         let conn = self.conn();
+        conn.execute("INSERT OR IGNORE INTO setting VALUES('report_identity_established','1')", [])?;
         crate::pairing::clear_ticket(&conn, id)?;
         // `ping_record` carries no foreign key -- it is WITHOUT ROWID and keyed
         // for the chart query -- so it is cleared explicitly. SQLite reassigns a
@@ -1152,6 +1163,14 @@ impl Db {
     pub fn reset_token(&self, id: i64, token: &str) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let old: Option<String> =
+            tx.query_row("SELECT token FROM node WHERE id=?", [id], |r| r.get(0)).optional()?;
+        if let Some(old) = old {
+            tx.execute(
+                "INSERT OR IGNORE INTO report_token_history VALUES(?,?)",
+                params![crate::auth::sha256(&old), id],
+            )?;
+        }
         let updated = tx.execute("UPDATE node SET token=?2 WHERE id=?1", params![id, token])? > 0;
         crate::maintenance::revoke(&tx, id, false)?;
         tx.commit()?;
@@ -1989,17 +2008,7 @@ impl Db {
         tx.execute("UPDATE node_maintenance SET key_hash=NULL", [])?;
         tx.execute("DELETE FROM setting WHERE key GLOB 'maintenance-pair:*'", [])?;
         tx.execute("DELETE FROM setting WHERE key IN ('register_key','register_until')", [])?;
-        // An older backup must not undo an offline policy observed since it was made.
-        let mut offline = conn.prepare("SELECT node FROM node_maintenance WHERE offline_only=1")?;
-        for row in offline.query_map([], |r| r.get::<_, i64>(0))? {
-            let id = row?;
-            tx.execute(
-                "INSERT INTO node_maintenance(node,offline_only) SELECT id,1 FROM node WHERE id=?
-                ON CONFLICT(node) DO UPDATE SET offline_only=1,key_hash=NULL",
-                [id],
-            )?;
-        }
-        drop(offline);
+        restore_credentials::reconcile(&conn, &tx)?;
         crate::rollout::invalidate_running(
             &tx,
             "数据库已恢复，请核对节点版本后重试",
@@ -2426,6 +2435,25 @@ mod tests {
     /// database, so this exercises the whole path: take a copy, modify the live
     /// database, restore the copy, and confirm the change is gone.
     #[test]
+    fn restore_preserves_rotations_and_allows_fresh_host_recovery() {
+        let scratch = Scratch::new();
+        let copy = format!("{}.copy", scratch.0);
+        let db = Db::open(&scratch.0).unwrap();
+        let id = db.create_node(&Node { name: "one".into(), ..Default::default() }, "old").unwrap();
+        db.backup_into(&copy).unwrap();
+        db.reset_token(id, "rotated").unwrap();
+        db.reset_token(id, "current").unwrap();
+        assert!(db.restore_unmatched(&copy).unwrap().is_empty());
+        db.check_backup(&copy).unwrap();
+        let fresh = Db::open(":memory:").unwrap();
+        fresh.restore_from(&copy).unwrap();
+        assert_eq!(fresh.node_by_token("old").unwrap(), Some(id));
+        db.restore_from(&copy).unwrap();
+        assert!(db.node_by_token("old").unwrap().is_none());
+        assert_eq!(db.node_by_token("current").unwrap(), Some(id));
+    }
+
+    #[test]
     fn a_backup_restores_the_database_it_was_taken_from() {
         let scratch = Scratch::new();
         let copy = format!("{}.copy", scratch.0);
@@ -2440,6 +2468,7 @@ mod tests {
         db.delete_node(kept).unwrap();
         db.create_node(&Node { name: "after".into(), ..Default::default() }, "token-after").unwrap();
 
+        assert_eq!(db.restore_unmatched(&copy).unwrap(), vec![kept]);
         assert!(db.metrics(kept, 0, 60).unwrap().is_empty());
         db.check_backup(&copy).unwrap();
         db.restore_from(&copy).unwrap();
@@ -2447,7 +2476,7 @@ mod tests {
         let back = db.nodes().unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].name, "backed-up");
-        assert_eq!(db.node_token(back[0].id).unwrap().as_deref(), Some("token-kept"));
+        assert!(db.node_by_token("token-kept").unwrap().is_none(), "deleted credential stays revoked");
         assert!(db.node_by_token("token-after").unwrap().is_none(), "the row made after the copy is gone");
 
         // The connection remains the hub's: it can write, it is on the schema this

@@ -48,6 +48,7 @@ pub struct App {
     /// Every connected agent: its outbound channel, the session that opened it,
     /// and its latest report. A single map, since connectivity and current
     /// figures are one fact about a node rather than two. See `agent_ws`.
+    agent_limits: Mutex<agent_ws::Limits>,
     pub agents: RwLock<HashMap<i64, Agent>>,
     /// Last rendered node list per audience, `[public, admin]`, with the
     /// millisecond it was built. Shared by every browser stream so viewers do
@@ -84,6 +85,7 @@ impl App {
     fn new(db: Db, site: String, themes: PathBuf, notes: tokio::sync::mpsc::Sender<notify::Note>) -> Self {
         Self {
             db,
+            agent_limits: Mutex::default(),
             agents: RwLock::default(),
             snapshot: Default::default(),
             weekly: Mutex::default(),

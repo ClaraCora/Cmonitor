@@ -163,7 +163,7 @@ install_hub() {
 	# contains no tag -- so this must not follow redirects. A missing asset still
 	# redirects, so the download below is what catches an architecture that was
 	# never published.
-	tag="$(curl -fsSI -o /dev/null -w '%{redirect_url}' "$base/$asset" 2>/dev/null |
+	tag="$(curl -q --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 25 -fsSI -o /dev/null -w '%{redirect_url}' "$base/$asset" 2>/dev/null |
 		sed -n 's#.*/download/\([^/]*\)/.*#\1#p')" || true
 	[ -n "$tag" ] || die "查不到最新发布版；GitHub 不可达，或还没有任何发布"
 	ok "版本" "$tag"
@@ -171,12 +171,12 @@ install_hub() {
 
 	tmp="$(mktemp -d)"
 	trap 'rm -rf "$tmp"' EXIT
-	curl -fsSL --max-time 300 "$base/$asset" -o "$tmp/$asset" || die "二进制下载失败：$base/$asset"
+	curl -q --proto "=https" --proto-redir "=https" --connect-timeout 15 -fsSL --max-time 300 "$base/$asset" -o "$tmp/$asset" || die "二进制下载失败：$base/$asset"
 	ok "下载" "$(du -h "$tmp/$asset" | cut -f1)"
 
 	# Verified against the release's own checksum file, so a truncated transfer or
 	# a substituted asset is caught before anything lands in /opt/monitor.
-	curl -fsSL --max-time 30 "$base/sha256sums.txt" -o "$tmp/sums" ||
+	curl -q --proto "=https" --proto-redir "=https" --connect-timeout 10 -fsSL --max-time 30 "$base/sha256sums.txt" -o "$tmp/sums" ||
 		die "校验文件下载失败"
 	want="$(sed -n "s/^\([0-9a-f]\{64\}\)  *$asset\$/\1/p" "$tmp/sums")"
 	[ -n "$want" ] || die "sha256sums.txt 里没有 $asset 这一项"

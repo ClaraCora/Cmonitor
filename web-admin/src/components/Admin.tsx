@@ -2264,7 +2264,14 @@ function Data() {
     let submitted = false
     try {
       // A cancelled upload has no effect on the live database.
-      await upload("/db/restore", file, setSent, controller.signal, { "x-cmonitor-restore-id": id })
+      const preview = await upload<{ unmatched?: number[] }>("/db/restore", file, setSent, controller.signal, {
+        "x-cmonitor-restore-id": id, "x-cmonitor-identity-preview": "1",
+      })
+      if (preview.unmatched?.length && !window.confirm(
+        `备份中有 ${preview.unmatched.length} 台节点无法与本机有效凭据匹配（ID：${preview.unmatched.join("、")}）。恢复后需要为这些节点重新配置上报 Token。继续恢复？`,
+      )) {
+        controller.abort()
+      }
       if (controller.signal.aborted) throw new DOMException("aborted", "AbortError")
       submitted = true
       trackRestore(id)

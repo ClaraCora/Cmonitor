@@ -121,6 +121,14 @@ def checked_binary(server, target, current):
     return image
 
 
+def run_checked_service(command, probes):
+    try:
+        subprocess.run(command, check=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        for probe in probes:
+            subprocess.run(probe, check=True, timeout=10)
+
+
 def service(action):
     if Path('/run/systemd/system').is_dir():
         args = ['systemctl', 'restart' if action == 'restart' else 'is-active', 'monitor-agent']
@@ -432,14 +440,21 @@ def enable():
         (units / 'monitor-agent-updater.timer').write_text(
             '[Unit]\nDescription=Poll Cmonitor for Agent releases\n[Timer]\nOnBootSec=10s\n'
             'OnUnitInactiveSec=30s\nAccuracySec=3s\n[Install]\nWantedBy=timers.target\n')
-        subprocess.run(['systemctl', 'daemon-reload'], check=True)
-        subprocess.run(['systemctl', 'enable', '--now', 'monitor-agent-updater.timer'], check=True)
+        subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=60)
+        run_checked_service(['systemctl', 'enable', '--now', 'monitor-agent-updater.timer'],
+                            [['systemctl', 'is-enabled', '--quiet', 'monitor-agent-updater.timer'],
+                             ['systemctl', 'is-active', '--quiet', 'monitor-agent-updater.timer']])
     elif Path('/sbin/openrc-run').exists():
         service_file = Path('/etc/init.d/monitor-agent-updater')
         service_file.write_text('#!/sbin/openrc-run\ncommand="' + python + '"\ncommand_args="-I ' + str(WORKER) + ' watch"\ncommand_background=true\npidfile=/run/monitor-agent-updater.pid\ndepend() { need net; }\n')
         service_file.chmod(0o755)
-        subprocess.run(['rc-update', 'add', 'monitor-agent-updater', 'default'], check=True)
-        subprocess.run(['rc-service', 'monitor-agent-updater', 'restart'], check=True)
+        try:
+            subprocess.run(['rc-update', 'add', 'monitor-agent-updater', 'default'], check=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            if not Path('/etc/runlevels/default/monitor-agent-updater').is_symlink():
+                raise
+        run_checked_service(['rc-service', 'monitor-agent-updater', 'restart'],
+                            [['rc-service', 'monitor-agent-updater', 'status']])
     else:
         raise RuntimeError('requires systemd or OpenRC')
     if paired is None:

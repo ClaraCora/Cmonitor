@@ -74,6 +74,7 @@ fn verify_password(password: &str, stored: &str) -> bool {
 /// Per-address failure counter for the password endpoint.
 pub struct Throttle {
     seen: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    sweep: Mutex<Option<Instant>>,
     /// How long a failure is remembered. A field rather than the constant so
     /// tests can observe a lockout expire without sleeping for 15 minutes.
     window: Duration,
@@ -81,20 +82,29 @@ pub struct Throttle {
 
 impl Default for Throttle {
     fn default() -> Self {
-        Self { seen: Mutex::default(), window: LOCKOUT }
+        Self { seen: Mutex::default(), sweep: Mutex::default(), window: LOCKOUT }
     }
 }
 
 impl Throttle {
     pub(crate) fn locked(&self, ip: IpAddr) -> bool {
         let mut map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        self.sweep_expired(&mut map);
         match map.get(&ip) {
             Some((n, since)) if since.elapsed() < self.window => *n >= MAX_ATTEMPTS,
             Some(_) => {
                 map.remove(&ip);
                 false
             }
-            None => false,
+            None => map.len() >= 4096,
+        }
+    }
+
+    fn sweep_expired(&self, map: &mut HashMap<IpAddr, (u32, Instant)>) {
+        let mut last = self.sweep.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|t| t.elapsed() >= self.window.min(Duration::from_secs(30))) {
+            map.retain(|_, (_, since)| since.elapsed() < self.window);
+            *last = Some(Instant::now());
         }
     }
 
@@ -102,8 +112,16 @@ impl Throttle {
         let mut map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         // Addresses past their window are dropped here rather than allowed to
         // accumulate, which also restarts the count for a returning address.
-        map.retain(|_, (_, since)| since.elapsed() < self.window);
-        map.entry(ip).or_insert((0, Instant::now())).0 += 1;
+        self.sweep_expired(&mut map);
+        if let Some((count, start)) = map.get_mut(&ip) {
+            if start.elapsed() >= self.window {
+                *start = Instant::now();
+                *count = 0;
+            }
+            *count = count.saturating_add(1);
+        } else if map.len() < 4096 {
+            map.insert(ip, (1, Instant::now()));
+        }
     }
 
     pub(crate) fn clear(&self, ip: IpAddr) {
@@ -495,7 +513,7 @@ pub fn client_ip(headers: &HeaderMap, peer: IpAddr) -> IpAddr {
 }
 
 /// Loopback or a private network, where a reverse proxy resides.
-fn behind_local_proxy(ip: IpAddr) -> bool {
+pub(crate) fn behind_local_proxy(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         // Unique-local (fc00::/7) and link-local (fe80::/10); the stable
@@ -615,7 +633,7 @@ mod tests {
         // `stale` is never queried, so only the sweep on entry can remove it.
         // Without it the map grows by one entry per address presented, for the
         // life of the process.
-        assert_eq!(held(), 1, "the expired lockout is gone, stale is still held");
+        assert_eq!(held(), 0, "the sweep releases expired addresses");
         t.record_failure(other);
         assert_eq!(held(), 1, "the stale address is swept, not carried");
 
