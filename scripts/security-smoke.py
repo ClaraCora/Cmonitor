@@ -226,8 +226,8 @@ def main():
             print("PASS: credential APIs and rejected writes cannot enter shared caches", flush=True)
 
             # The public budget cannot take away the operator's live connection.
-            viewers = [ws("", path="/api/ws") for _ in range(128)]
-            ws("", path="/api/ws", expected=503)
+            viewers = [ws("", path="/api/ws") for _ in range(24)]
+            ws("", path="/api/ws", expected=429)
             operator = ws(cookie, path="/api/ws")
             operator.close()
             for viewer in viewers:

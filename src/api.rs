@@ -2239,6 +2239,22 @@ mod tests {
         ])
     }
 
+    #[test]
+    fn public_stream_capacity_is_shared_fairly_and_separate_from_admin() {
+        let viewers: Vec<_> = (0..128)
+            .map(|index| {
+                let ip = std::net::Ipv4Addr::new(192, 0, 2, 1 + index / 24).into();
+                (PUBLIC_STREAMS.try_acquire().unwrap(), PublicViewer::acquire(ip).unwrap())
+            })
+            .collect();
+        assert!(PUBLIC_STREAMS.try_acquire().is_err());
+        assert!(PublicViewer::acquire(std::net::Ipv4Addr::new(192, 0, 2, 1).into()).is_none());
+        assert!(ADMIN_STREAMS.try_acquire().is_ok());
+        drop(viewers);
+        assert!(PUBLIC_STREAMS.try_acquire().is_ok());
+        assert!(PublicViewer::acquire(std::net::Ipv4Addr::new(192, 0, 2, 1).into()).is_some());
+    }
+
     fn app() -> App {
         App::for_test(Db::open(":memory:").unwrap())
     }
