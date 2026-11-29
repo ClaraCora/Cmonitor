@@ -13,6 +13,25 @@ import time
 import urllib.request
 
 
+def verify_static_page(base, route, expected):
+    """Compare one served page with the bundle that owns that route.
+
+    The public theme is served at `/`, while the admin bundle owns `/clara/nodes`.
+    Keeping the route and expected file together prevents a successful cutover from
+    being reported as failed by comparing the two different index files.
+    """
+    url = base.rstrip('/') + '/' if route == '/' else base.rstrip('/') + route
+    request = urllib.request.Request(url, headers={
+        'Accept-Encoding': 'identity',
+        'Cache-Control': 'no-cache',
+    })
+    with urllib.request.urlopen(request, timeout=5) as response:
+        body = response.read()
+    expected_body = Path(expected).read_bytes()
+    if body != expected_body:
+        raise ValueError(f'static page mismatch for {route}')
+
+
 def recover(point, scratch, config, count):
     root=Path(scratch); work=root/'restore.db'; shutil.copy2(point/'monitor.db',work)
     subprocess.run([config['check_hub'],'--db',str(work),'--check-db'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=120)
@@ -52,5 +71,5 @@ def recover(point, scratch, config, count):
             except OSError: pass
             time.sleep(.5)
         else:raise ValueError('restored Hub did not receive fixture telemetry')
-        with urllib.request.urlopen(base+'/',timeout=5) as response: assert response.read()==(root/'data/themes/default/dist/index.html').read_bytes()
+        verify_static_page(base, '/', root/'data/themes/default/dist/index.html')
     print(f'restored Hub served the disk theme and received test telemetry: {count} original nodes, {history} history samples')
