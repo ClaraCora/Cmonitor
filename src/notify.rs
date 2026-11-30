@@ -710,7 +710,14 @@ fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
     Ok(notes)
 }
 fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
-    let online: HashSet<i64> = app.agents.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+    let online: HashSet<i64> = app
+        .agents
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, a)| a.report_state(now) == "fresh")
+        .map(|(&id, _)| id)
+        .collect();
     let nodes = app.db.nodes()?;
     // Node ids are rowids, which SQLite hands to the next node created once the
     // newest is deleted; state kept under a deleted id would pass that node's
@@ -885,8 +892,8 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
             }
             for task in tasks.iter().filter(|task| task.nodes.contains(&node.id)) {
                 let reading = agent.pings.get(&task.id);
-                let stale =
-                    now - reading.map_or(agent.probe_started_at, |r| r.updated_at) > task.interval * 2 + 30;
+                let stale = now - reading.map_or(agent.probe_since(task.id), |r| r.updated_at)
+                    > task.interval * 2 + 30;
                 let missing_key = format!("probe-missing:{}:{}", node.id, task.id);
                 let missing_active = app.db.alert_value(&missing_key).unwrap_or(0) != 0;
                 if stale && !missing_active {
@@ -1014,9 +1021,25 @@ mod tests {
 
     fn connect(app: &App, id: i64) {
         let (tx, _) = mpsc::channel(1);
-        app.agents.write().unwrap().insert(id, Agent::new(1, tx));
+        let mut agent = Agent::new(1, tx);
+        agent.valid_report_at = Utc::now().timestamp();
+        app.agents.write().unwrap().insert(id, agent);
     }
 
+    #[test]
+    fn socket_alone_cannot_announce_recovery() {
+        let app = app();
+        with_channel(&app);
+        let now = Utc::now().timestamp();
+        let id = node(&app, "review", true, now - 900);
+        app.db.conn().execute("UPDATE node SET down_since=? WHERE id=?", (now - 900, id)).unwrap();
+        let (tx, _) = mpsc::channel(1);
+        app.agents.write().unwrap().insert(id, Agent::new(2, tx));
+        let mut watch = Watch::default();
+        assert!(!sweep(&app, &mut watch, now).unwrap().iter().any(|n| n.event == "online"));
+        app.agents.write().unwrap().get_mut(&id).unwrap().valid_report_at = now;
+        assert!(sweep(&app, &mut watch, now + 1).unwrap().iter().any(|n| n.event == "online"));
+    }
     /// Offline alerts are only marked while a channel exists to carry them.
     fn with_channel(app: &App) {
         app.db.set("notify_webhook_url", "http://127.0.0.1:9/").unwrap();

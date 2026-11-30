@@ -207,6 +207,14 @@ CREATE TABLE IF NOT EXISTS ping_task (
   interval INTEGER NOT NULL DEFAULT 60
 );
 
+-- A target change starts a distinct series. Late Agent results still carry the retired ID.
+CREATE TABLE IF NOT EXISTS ping_segment (
+  id INTEGER PRIMARY KEY,
+  current_id INTEGER NOT NULL REFERENCES ping_task(id) ON DELETE CASCADE,
+  name TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ping_segment_current ON ping_segment(current_id);
+
 CREATE TABLE IF NOT EXISTS ping_node (
   task_id INTEGER NOT NULL REFERENCES ping_task(id) ON DELETE CASCADE,
   node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
@@ -721,7 +729,8 @@ fn on_disk(file: &str) -> i64 {
 /// `rekeying_ping_record_keeps_the_rows_and_lets_the_chart_query_seek`.
 const PING_ROWS: &str = "SELECT ts/?3, task_id, latency FROM ping_record
      WHERE node_id=?1 AND ts>=?2
-           AND task_id IN (SELECT task_id FROM ping_node WHERE node_id=?1)
+           AND task_id IN (SELECT task_id FROM ping_node WHERE node_id=?1
+             UNION ALL SELECT s.id FROM ping_segment s JOIN ping_node n ON n.task_id=s.current_id WHERE n.node_id=?1)
      ORDER BY ts";
 
 impl Db {
@@ -1599,7 +1608,15 @@ impl Db {
     pub fn save_ping_task(&self, t: &PingTask) -> Result<i64> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let id = if t.id > 0 {
+        let old = if t.id > 0 {
+            Some(tx.query_row("SELECT target,name FROM ping_task WHERE id=?", [t.id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?)
+        } else {
+            None
+        };
+        let changed = old.as_ref().is_some_and(|(target, _)| target != &t.target);
+        let id = if t.id > 0 && !changed {
             tx.execute(
                 "UPDATE ping_task SET name=?2, target=?3, interval=?4 WHERE id=?1",
                 params![t.id, t.name, t.target, t.interval],
@@ -1607,11 +1624,19 @@ impl Db {
             t.id
         } else {
             tx.execute(
-                "INSERT INTO ping_task (name, target, interval) VALUES (?1,?2,?3)",
+                "INSERT INTO ping_task (id,name,target,interval) SELECT MAX(
+                   COALESCE((SELECT MAX(id) FROM ping_task),0),COALESCE((SELECT MAX(id) FROM ping_segment),0)
+                 )+1,?1,?2,?3",
                 params![t.name, t.target, t.interval],
             )?;
             tx.last_insert_rowid()
         };
+        if let Some((_, name)) = old.filter(|_| changed) {
+            tx.execute("UPDATE ping_segment SET current_id=? WHERE current_id=?", (id, t.id))?;
+            tx.execute("INSERT INTO ping_segment(id,current_id,name) VALUES(?,?,?)", (t.id, id, name))?;
+            tx.execute("DELETE FROM ping_task WHERE id=?", [t.id])?;
+            Self::clear_probe_alerts(&tx, t.id)?;
+        }
         tx.execute("DELETE FROM ping_node WHERE task_id=?1", [id])?;
         for node in &t.nodes {
             // The foreign key is the check; naming the node turns SQLite's
@@ -1653,9 +1678,16 @@ impl Db {
     /// The delete is a scan -- the key begins at `node_id` -- comparable in cost
     /// to `prune`, for an action taken manually a few times a year.
     pub fn delete_ping_task(&self, id: i64) -> Result<()> {
-        let conn = self.conn();
-        conn.execute("DELETE FROM ping_record WHERE task_id = ?1", [id])?;
-        conn.execute("DELETE FROM ping_task WHERE id=?1", [id])?;
+        let mut writer = self.conn();
+        let tx = writer.transaction()?;
+        tx.execute("DELETE FROM ping_record WHERE task_id=?1 OR task_id IN (SELECT id FROM ping_segment WHERE current_id=?1)", [id])?;
+        tx.execute("DELETE FROM ping_task WHERE id=?1", [id])?;
+        Self::clear_probe_alerts(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn clear_probe_alerts(conn: &Connection, id: i64) -> Result<()> {
         for prefix in ["probe", "probe-last", "probe-missing"] {
             conn.execute("DELETE FROM alert_state WHERE key LIKE ?1", [format!("{prefix}:%:{id}")])?;
         }
@@ -1695,7 +1727,9 @@ impl Db {
     pub fn ping_task_names(&self, node_id: i64) -> Result<serde_json::Value> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name FROM ping_task WHERE id IN (SELECT task_id FROM ping_node WHERE node_id=?1)",
+            "SELECT id, name FROM ping_task WHERE id IN (SELECT task_id FROM ping_node WHERE node_id=?1)
+             UNION ALL SELECT s.id,s.name || '（历史）' FROM ping_segment s JOIN ping_node n ON n.task_id=s.current_id
+             WHERE n.node_id=?1 AND EXISTS(SELECT 1 FROM ping_record r WHERE r.node_id=?1 AND r.task_id=s.id)",
         )?;
         let rows = stmt.query_map([node_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
         let mut names = serde_json::Map::new();
@@ -2896,6 +2930,29 @@ mod tests {
         let fresh = db.save_ping_task(&probe("singapore")).unwrap();
         assert_eq!(fresh, old, "the id is reused, which is what makes this reachable");
         assert!(db.ping_records(id, 0, 60).unwrap().ping.is_empty(), "and it starts with no history");
+    }
+
+    #[test]
+    fn probe_retarget_separates_history_and_failed_delete_preserves_both_series() {
+        let db = db();
+        let id = node(&db, 1);
+        let mut task =
+            PingTask { id: 0, name: "first".into(), target: "a:443".into(), interval: 60, nodes: vec![id] };
+        task.id = db.save_ping_task(&task).unwrap();
+        let old = task.id;
+        assert!(db.insert_ping(id, old, 100, 40).unwrap());
+        task.name = "rename".into();
+        assert_eq!(db.save_ping_task(&task).unwrap(), old);
+        task.target = "b:443".into();
+        let new = db.save_ping_task(&task).unwrap();
+        assert_ne!(new, old);
+        assert!(!db.insert_ping(id, old, 110, 666).unwrap());
+        assert!(db.insert_ping(id, new, 110, 2).unwrap());
+        assert_eq!(db.ping_task_names(id).unwrap()[old.to_string()], "rename（历史）");
+        db.conn().execute_batch("CREATE TRIGGER interrupted BEFORE DELETE ON ping_task BEGIN SELECT RAISE(ABORT,'disk error'); END;").unwrap();
+        assert!(db.delete_ping_task(new).is_err());
+        assert_eq!(db.ping_records(id, 0, 60).unwrap().stats.len(), 2);
+        assert_eq!(db.ping_tasks_for(id).unwrap().len(), 1);
     }
 
     /// Counted directly from the table rather than read back through

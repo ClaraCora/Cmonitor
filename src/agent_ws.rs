@@ -90,6 +90,10 @@ pub struct Agent {
     pub pings: HashMap<i64, PingReading>,
     pub last_seen: i64,
     pub probe_started_at: i64,
+    probe_config: Vec<serde_json::Value>,
+    probe_starts: HashMap<i64, i64>,
+    expected_interval: i64,
+    pub valid_report_at: i64,
     pub terminal_enabled: bool,
     /// Why the agent reported terminal access as unavailable.
     pub terminal_reason: &'static str,
@@ -114,6 +118,18 @@ pub struct Agent {
 }
 
 impl Agent {
+    pub fn probe_since(&self, id: i64) -> i64 {
+        self.probe_starts.get(&id).copied().unwrap_or(self.probe_started_at)
+    }
+    pub fn report_state(&self, now: i64) -> &'static str {
+        if self.valid_report_at == 0 {
+            "pending"
+        } else if now.saturating_sub(self.valid_report_at) > (self.expected_interval * 3).max(120) {
+            "stale"
+        } else {
+            "fresh"
+        }
+    }
     pub fn new(session: u64, tx: mpsc::Sender<String>) -> Self {
         Self {
             session,
@@ -123,6 +139,10 @@ impl Agent {
             metrics: serde_json::Value::Null,
             pings: HashMap::new(),
             last_seen: 0,
+            valid_report_at: 0,
+            expected_interval: 1,
+            probe_config: Vec::new(),
+            probe_starts: HashMap::new(),
             probe_started_at: Utc::now().timestamp(),
             terminal_enabled: true,
             terminal_reason: "unknown",
@@ -258,6 +278,7 @@ async fn serve(
     let mut agent = Agent::new(session, tx);
     agent.rollout.tls = tls;
     let mut cancelled = agent.cancel.subscribe();
+    let tx_initial;
     {
         let mut agents = app.agents.write().unwrap_or_else(|e| e.into_inner());
         // A token may be rotated between the HTTP check and the upgrade task.
@@ -266,13 +287,15 @@ async fn serve(
             crate::maintenance::observe_http(&app.db, node_id)?;
             app.terminals.disconnect_node(node_id);
         }
+        agent.probe_config = app.db.ping_tasks_for(node_id)?;
+        tx_initial = ping_tasks_message(&agent.probe_config);
         agents.insert(node_id, agent);
     }
     info!("node {node_id} connected from {ip}");
 
     // All fallible writes stay inside this block so cleanup cannot be skipped.
     let outcome = async {
-    send_frame(&mut socket, Message::Text(ping_tasks_message(&app, node_id).into()), &mut cancelled).await?;
+    send_frame(&mut socket, Message::Text(tx_initial.into()), &mut cancelled).await?;
 
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.tick().await; // The first tick completes immediately.
@@ -461,6 +484,7 @@ fn dispatch_rpc(
                 agent.rollout.version =
                     rpc.params["agent_version"].as_str().filter(|s| s.len() < 40).unwrap_or("").to_owned();
                 agent.rollout.reset_report();
+                agent.expected_interval = rpc.params["report_interval"].as_i64().unwrap_or(1).clamp(1, 3600);
                 if rpc.params["terminal_reason"] == "plaintext" {
                     crate::maintenance::observe_http(&app.db, node_id)?;
                     app.terminals.disconnect_node(node_id);
@@ -707,6 +731,13 @@ fn report_session(
     }
     // History holds one row per minute; the live view receives every report.
     let store = entry.last_minute != minute;
+    if metrics["cpu"].as_f64().is_some() && metrics["mem_total"].as_u64().is_some() {
+        if entry.valid_report_at > 0 && entry.expected_interval == 1 && now - entry.valid_report_at > 1 {
+            // Older Agents do not advertise their interval. Learn slow cadences conservatively.
+            entry.expected_interval = (now - entry.valid_report_at).clamp(1, 3600);
+        }
+        entry.valid_report_at = now;
+    }
     entry.last_seen = now;
     entry.minute.add(&metrics);
 
@@ -753,36 +784,40 @@ fn report_session(
     Ok(())
 }
 
-fn ping_tasks_message(app: &App, node_id: i64) -> String {
-    let tasks = app.db.ping_tasks_for(node_id).unwrap_or_default();
-    json!({"jsonrpc": "2.0", "method": "ping.tasks", "params": tasks}).to_string()
+fn ping_tasks_message(tasks: &[serde_json::Value]) -> String {
+    json!({"jsonrpc":"2.0","method":"ping.tasks","params":tasks}).to_string()
 }
 
-/// Pushes the current probe list to every connected agent, so a panel edit takes
-/// effect without waiting for a reconnect.
 pub fn push_ping_tasks(app: &App) {
-    let connected: Vec<(i64, mpsc::Sender<String>)> = {
-        let mut agents = app.agents.write().unwrap_or_else(|e| e.into_inner());
-        agents
-            .iter_mut()
-            .map(|(id, agent)| {
-                // SQLite may reuse a deleted task id. Clear the live readings so
-                // an edited or newly created task cannot inherit the old task's
-                // latency under a different name.
-                agent.pings.clear();
-                agent.probe_started_at = Utc::now().timestamp();
-                (*id, agent.tx.clone())
-            })
-            .collect()
-    };
-    for (node_id, sender) in connected {
-        // The queue carries only these messages, so a full one indicates an agent
-        // that has stopped reading its socket. It is dropped within SILENCE and
-        // reconnects onto the current list; what must not happen is the panel
-        // reporting a push that never occurred.
-        if sender.try_send(ping_tasks_message(app, node_id)).is_err() {
-            warn!("node {node_id} is not draining its queue; it gets the new probe list when it reconnects");
+    let mut connected = app.agents.write().unwrap_or_else(|e| e.into_inner());
+    for (id, agent) in connected.iter_mut() {
+        let tasks = match app.db.ping_tasks_for(*id) {
+            Ok(tasks) => tasks,
+            Err(e) => {
+                warn!("reading probe assignments for node {id}: {e}");
+                continue;
+            }
+        };
+        if tasks == agent.probe_config {
+            continue;
         }
+        if agent.tx.try_send(ping_tasks_message(&tasks)).is_err() {
+            // Reconnect to the committed assignment instead of leaving a stale configuration.
+            agent.cancel.send_replace(true);
+            continue;
+        }
+        let now = Utc::now().timestamp();
+        let retained = |id: i64| tasks.iter().any(|t| t["id"].as_i64() == Some(id));
+        agent.pings.retain(|id, _| retained(*id));
+        agent.probe_starts.retain(|id, _| retained(*id));
+        for t in &tasks {
+            if !agent.probe_config.iter().any(|old| old["id"] == t["id"]) {
+                if let Some(id) = t["id"].as_i64() {
+                    agent.probe_starts.insert(id, now);
+                }
+            }
+        }
+        agent.probe_config = tasks;
     }
 }
 
@@ -1214,8 +1249,8 @@ mod tests {
 
         push_ping_tasks(&app);
         assert!(
-            app.agents.read().unwrap()[&id].pings.is_empty(),
-            "an edited task must wait for its own result instead of inheriting one"
+            app.agents.read().unwrap()[&id].pings.contains_key(&one),
+            "unchanged probes keep their readings"
         );
     }
 

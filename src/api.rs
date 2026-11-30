@@ -126,7 +126,7 @@ fn node_view(
                     Some(_) if fresh.is_none() => "stale",
                     Some(v) if v.latency >= 0 => "ok",
                     Some(_) => "failed",
-                    None if current.is_some_and(|a| now - a.probe_started_at > task.interval * 2 + 30) => "stale",
+                    None if current.is_some_and(|a| now - a.probe_since(task.id) > task.interval * 2 + 30) => "stale",
                     None => "pending",
                 },
                 "reason": reading.and_then(|v| match v.latency { -2 => Some("dns_timeout"), -3 => Some("dns_error"), -1 => Some("tcp_timeout"), _ => None }),
@@ -144,7 +144,8 @@ fn node_view(
         "country": node.country,
         "sort": node.sort,
         "public": node.public,
-        "online": current.is_some(),
+        "online": current.is_some_and(|a|a.report_state(now)=="fresh"),
+        "report_state": current.map_or("offline", |a|a.report_state(now)),
         // The live entry while connected, the stored one afterwards. Zero means
         // connected but not yet reporting, which is not a timestamp, so it falls
         // back to the stored value and "offline since" survives the gap.

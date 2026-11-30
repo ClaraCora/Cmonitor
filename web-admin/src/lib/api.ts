@@ -27,6 +27,7 @@ export type Node = {
   name: string
   sort: number
   public: boolean
+  report_state?: "pending" | "fresh" | "stale" | "offline"
   online: boolean
   last_seen: number
   metrics: Metrics | null

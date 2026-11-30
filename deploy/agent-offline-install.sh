@@ -35,22 +35,27 @@ download() (
 	http://*) set -- --proto '=http' --max-redirs 0 ;;
 	esac
 	curl -q -fsSL "$@" --connect-timeout 15 --max-time 300 --max-filesize 33554432 \
-		--continue-at - --output "$archive" -- "$source"
+		--write-out '%{http_code}' --continue-at - --output "$archive" -- "$source"
 )
 if ! verified; then
 	case "$source" in
 	http://*|https://*)
-		if download; then :
-		else
-			status=$?
-			case "$status" in
-			33|36|22)
-				# A server without Range support or an obsolete partial file.
-				[ -s "$archive" ] || exit "$status"
-				rm -f "$archive"; download ;;
-			*) echo 'download incomplete; run the same command to resume' >&2; exit "$status" ;;
-			esac
-		fi ;;
+		attempt=0
+        while ! verified; do
+            status=0
+            code=$(download) || status=$?
+            case "$code:$status" in
+                429:*|5??:*)
+                    attempt=$((attempt + 1))
+                    [ "$attempt" -lt 3 ] || fail "HTTP $code; partial download retained"
+                    sleep "$attempt" ;;
+                416:*|200:33|200:36)
+                    [ -s "$archive" ] && [ "${reset:-0}" = 0 ] || fail 'server could not resume the archive'
+                    rm -f "$archive"; reset=1 ;;
+                *:0) break ;;
+                *) echo 'download incomplete; run the same command to resume' >&2; exit "$status" ;;
+            esac
+        done ;;
 	*://*) fail 'expected http://, https://, or a local archive path' ;;
 	*) [ -f "$source" ] || fail 'offline archive not found'; cat < "$source" > "$archive" ;;
 	esac

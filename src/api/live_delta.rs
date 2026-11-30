@@ -221,6 +221,7 @@ impl Delta<'_> {
                             matches!(
                                 field.as_str(),
                                 "online"
+                                    | "report_state"
                                     | "last_seen"
                                     | "day_rx"
                                     | "day_tx"

@@ -23,7 +23,7 @@ function NodeName({ node }: { node: Node }) {
 function NodeStatus({ node }: { node: Node }) {
   const unseen = Date.now() / 1000 - node.last_seen
   return <div className="node-status flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-    <span className="node-status-pill" data-online={node.online}><span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{node.online ? "在线" : "离线"}</span>
+    <span className="node-status-pill" data-online={node.online}><span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{node.report_state === "pending" ? "已连接，等待上报" : node.report_state === "stale" ? "上报延迟" : node.online ? "在线" : "离线"}</span>
     {!node.public && <span className="inline-flex items-center gap-1"><EyeOff aria-hidden="true" className="size-3" />不公开</span>}
     {node.agent_version && <span className="tnum wrap-anywhere">Cagent {node.agent_version}</span>}
     {!node.online && node.last_seen > 0 && unseen >= 60 && <span className="tnum">上次上报于 {uptime(unseen)}前</span>}

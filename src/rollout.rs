@@ -37,6 +37,7 @@ pub struct Live {
     pub version: String,
     pub reported: bool,
     complete_order: i64,
+    last_complete: i64,
     traffic_delta: Option<(i64, i64, i64)>, // previous observation order, RX, TX
     seen: i64,
     incomplete_since: i64,
@@ -50,6 +51,7 @@ impl Live {
     pub fn reset_report(&mut self) {
         self.reported = false;
         self.complete_order = 0;
+        self.last_complete = 0;
         self.traffic_delta = None;
         self.incomplete_since = 0;
         self.incomplete_latest = 0;
@@ -57,10 +59,15 @@ impl Live {
     pub fn record_report(&mut self, complete: bool, now: i64) {
         self.reported = complete;
         if complete {
+            if self.last_complete > 0 && now - self.last_complete > REPORT_FRESH {
+                self.traffic_delta = None;
+            }
             self.complete_order = next_observation();
+            self.last_complete = now;
             self.incomplete_since = 0;
             self.incomplete_latest = 0;
         } else {
+            self.traffic_delta = None;
             if self.incomplete_latest == 0 || now - self.incomplete_latest > REPORT_FRESH {
                 self.incomplete_since = now;
             }
@@ -74,8 +81,13 @@ impl Live {
             }
             let delta = |key: &str| current[key].as_i64()?.checked_sub(previous[key].as_i64()?);
             let (rx, tx) = (delta("net_rx_total")?, delta("net_tx_total")?);
-            (rx >= 0 && tx >= 0 && (rx > 0 || tx > 0) && rx == delta("total_rx")? && tx == delta("total_tx")?)
-                .then_some((self.complete_order, rx, tx))
+            if rx < 0 || tx < 0 || rx != delta("total_rx")? || tx != delta("total_tx")? {
+                return None;
+            }
+            if rx == 0 && tx == 0 {
+                return self.traffic_delta;
+            }
+            Some((self.complete_order, rx, tx))
         })();
     }
     fn eligibility(&self, target: &str, now: i64) -> &'static str {
@@ -211,6 +223,7 @@ fn advance(tx: &Transaction, f: &Fleet, now: i64) -> rusqlite::Result<()> {
         if matches!(state.as_str(), "observing" | "rollback_pending")
             && live.is_some_and(|l| {
                 l.reported
+                    && (0..=REPORT_FRESH).contains(&(now - l.last_complete))
                     && l.complete_order > receipt_order
                     && (!canary || l.traffic_delta.is_some_and(|(order, _, _)| order > receipt_order))
             })
@@ -655,6 +668,19 @@ mod tests {
         live.observe_traffic(&frame(0), &frame(1));
         live.record_report(true, now);
     }
+    #[test]
+    fn idle_frames_keep_evidence_but_disagreement_revokes_it() {
+        let mut live = Live::default();
+        complete_pair(&mut live, NOW);
+        let previous = live.traffic_delta.unwrap();
+        let frame = json!({"boot_id":"test","net_rx_total":1,"net_tx_total":0,"total_rx":1,"total_tx":0});
+        live.observe_traffic(&frame, &frame);
+        assert_eq!(live.traffic_delta, Some(previous));
+        let mut bad = frame.clone();
+        bad["total_tx"] = json!(1);
+        live.observe_traffic(&frame, &bad);
+        assert!(live.traffic_delta.is_none());
+    }
     fn node(app: &App, id: i64, session: u64, version: &str, tls: bool, reported: bool) {
         {
             let db = app.db.conn();
@@ -926,6 +952,7 @@ mod tests {
         assert_eq!(v2(&app, "installed", Some(&job), None, NOW + TIMEOUT + 60)["status"], "observing");
         assert_eq!(end(&app), NOW + TIMEOUT * 2 + 30);
         node(&app, 1, 12, &target(), true, true);
+        complete_pair(&mut app.agents.write().unwrap().get_mut(&1).unwrap().rollout, NOW + TIMEOUT + 90);
         assert_eq!(v2(&app, "status", Some(&job), None, NOW + TIMEOUT + 90)["status"], "verified");
         assert_eq!(v2(&app, "failed", Some(&job), Some("restart"), NOW + TIMEOUT + 91)["status"], "verified");
         assert_eq!(v2(&app, "status", Some(&wrong), None, NOW + TIMEOUT + 91)["status"], "unknown");
@@ -993,6 +1020,7 @@ mod tests {
             assert_eq!(status["status"], "rollback_pending");
             if mode == "recovered" {
                 node(&app, 1, 11, &target(), true, true);
+                complete_pair(&mut app.agents.write().unwrap().get_mut(&1).unwrap().rollout, end + 1);
                 assert_eq!(v2(&app, "rollback", Some(&job), None, end + 1)["status"], "verified");
                 continue;
             }

@@ -496,6 +496,9 @@ esac''')
         class Serve(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 observed.append(self.headers.get('Range'))
+                if len(observed) == 1:
+                    self.send_error(503)
+                    return
                 if observed[-1] != 'bytes=32-':
                     self.send_error(400)
                     return
@@ -516,7 +519,7 @@ esac''')
             finally:
                 httpd.shutdown(); t.join()
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(observed, ['bytes=32-'])
+        self.assertEqual(observed, ['bytes=32-', 'bytes=32-'])
         self.assertTrue(Path(self.env['MARKER']).exists())
 
     def hub_upgrade(self, old_healthy=True, new_healthy=False):
