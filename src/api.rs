@@ -238,7 +238,7 @@ fn billing_boundary(date: Option<&str>, months: u32) -> Option<i64> {
 fn visible_nodes(app: &App, audience: Audience) -> Result<Vec<Value>, anyhow::Error> {
     let full = audience.is_admin();
     let nodes = app.db.nodes()?;
-    let traffic = app.db.all_traffic();
+    let traffic = app.db.all_traffic()?;
     // Node management uses billing counters and connection state; charts and
     // probe windows are only consumed by other views.
     let tasks = if audience == Audience::Inventory { Vec::new() } else { app.db.ping_tasks()? };
@@ -310,17 +310,22 @@ pub async fn nodes(
     headers: HeaderMap,
 ) -> Response {
     let authenticated = authed(&app, &headers);
-    if !authenticated && !app.public_page() {
-        return (StatusCode::UNAUTHORIZED, "sign-in required").into_response();
+    if !authenticated {
+        match app.public_page() {
+            Ok(true) => (),
+            Ok(false) => return (StatusCode::UNAUTHORIZED, "sign-in required").into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
     }
     // The same rendered frame the browser streams receive, for the same reason:
     // otherwise every visitor would rebuild every node's row against the
     // connection the agents write through.
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        axum::body::Bytes::from(live_snapshot(&app, options.audience(authenticated))),
-    )
-        .into_response()
+    match live_snapshot(&app, options.audience(authenticated)) {
+        Ok(frame) => {
+            ([(header::CONTENT_TYPE, "application/json")], axum::body::Bytes::from(frame)).into_response()
+        }
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "节点数据暂不可用").into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -352,8 +357,10 @@ pub async fn metrics(
     Query(w): Query<Window>,
 ) -> Response {
     let full = authed(&app, &headers);
-    if !readable(&app, full, id) {
-        return (StatusCode::UNAUTHORIZED, "sign-in required").into_response();
+    match readable(&app, full, id) {
+        Ok(true) => (),
+        Ok(false) => return (StatusCode::UNAUTHORIZED, "sign-in required").into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
     // After the two point lookups above, so an unauthorised caller is told so
     // rather than asked to retry later.
@@ -431,8 +438,8 @@ fn sample_step(hours: i64, points: Option<i64>) -> i64 {
 /// Guards a per-node read: the panel sees everything, while the public page sees
 /// only nodes explicitly published. `full` is the caller's own `authed`, passed
 /// in because the handler also needs it for the window ceiling.
-fn readable(app: &App, full: bool, id: i64) -> bool {
-    full || (app.public_page() && app.db.node(id).ok().flatten().is_some_and(|n| n.public))
+fn readable(app: &App, full: bool, id: i64) -> anyhow::Result<bool> {
+    Ok(full || (app.public_page()? && app.db.node(id)?.is_some_and(|n| n.public)))
 }
 
 /// Per-connection read buffer for both WebSocket surfaces. The 128 KiB default
@@ -454,18 +461,16 @@ const SNAPSHOT_TTL_MS: i64 = 1_900;
 /// many tabs are watching: the public page is anonymous, so a per-connection
 /// build would make viewer count a multiplier on database work. Keep a separate
 /// slot for each audience so cached private fields cannot cross views.
-fn live_snapshot(app: &App, audience: Audience) -> Utf8Bytes {
-    match live_frame(app, audience, Format::Legacy).1 {
-        Some(Message::Text(text)) => text,
+fn live_snapshot(app: &App, audience: Audience) -> anyhow::Result<Utf8Bytes> {
+    match live_frame(app, audience, Format::Legacy)?.1 {
+        Some(Message::Text(text)) => Ok(text),
         _ => unreachable!("the legacy format always sends uncompressed JSON"),
     }
 }
 
-fn live_frame(app: &App, audience: Audience, format: Format) -> (u64, Option<Message>) {
+fn live_frame(app: &App, audience: Audience, format: Format) -> anyhow::Result<(u64, Option<Message>)> {
     let mut cache = app.snapshot[audience as usize].lock().unwrap_or_else(|e| e.into_inner());
-    cache.read(audience, Utc::now().timestamp_millis(), format, || {
-        visible_nodes(app, audience).unwrap_or_default()
-    })
+    cache.read(audience, Utc::now().timestamp_millis(), format, || visible_nodes(app, audience))
 }
 
 /// Drops the cached frames so the next push rebuilds. Without it a node just
@@ -492,7 +497,7 @@ fn invalidate_snapshot(app: &App) {
 fn stream_audience(app: &App, session: Option<&str>) -> Option<bool> {
     match session {
         Some(hash) => app.db.session_valid(hash).then_some(true),
-        None => app.public_page().then_some(false),
+        None => app.public_page().ok().filter(|open| *open).map(|_| false),
     }
 }
 
@@ -532,8 +537,12 @@ pub async fn live_ws(
     // The digest rather than the result: signing out must reach a stream already
     // running, and only the row it names can report whether it has.
     let session = current_session(&headers).filter(|hash| app.db.session_valid(hash));
-    if session.is_none() && !app.public_page() {
-        return (StatusCode::UNAUTHORIZED, "sign-in required").into_response();
+    if session.is_none() {
+        match app.public_page() {
+            Ok(true) => (),
+            Ok(false) => return (StatusCode::UNAUTHORIZED, "sign-in required").into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
     }
     // Public viewers must not exhaust the panel's separate connection budget.
     let gate = if session.is_some() { &ADMIN_STREAMS } else { &PUBLIC_STREAMS };
@@ -597,7 +606,7 @@ async fn stream_live(app: Shared, mut socket: WebSocket, session: Option<String>
             _ = ticker.tick() => {
                 let Some(authenticated) = stream_audience(&app, session.as_deref()) else { break };
                 let format = if delta { Format::Delta { after, gzip } } else { Format::Legacy };
-                let (seq, frame) = live_frame(&app, options.audience(authenticated), format);
+                let Ok((seq, frame)) = live_frame(&app, options.audience(authenticated), format) else { break };
                 if let Some(frame) = frame {
                     if !matches!(tokio::time::timeout(
                         STREAM_WRITE_TIMEOUT, socket.send(frame),
@@ -771,7 +780,7 @@ pub async fn me(State(app): State<Shared>, headers: HeaderMap) -> Json<Value> {
         "password_login": config.as_ref().is_some_and(|c| c.password_enabled),
         "github": config.as_ref().is_some_and(|c| c.github_ready()),
         "site_name": app.db.get("site_name").unwrap_or_else(|| "Monitor".into()),
-        "public_page": app.public_page(),
+        "public_page": app.public_page().unwrap_or(false),
         "visitor_card": app.db.get("visitor_card").as_deref() != Some("off"),
         "preset_tag": app.db.get("preset_tag").unwrap_or_default(),
         "can_provision": provisioning_allowed(&app, &headers),
@@ -1598,9 +1607,10 @@ pub async fn db_restore(
     if let Some(id) = operation {
         if headers.contains_key("x-cmonitor-identity-preview") {
             let db = app.clone();
-            return match tokio::task::spawn_blocking(move || db.db.restore_unmatched(&path)).await {
-                Ok(Ok(ids)) => {
-                    Json(json!({"operation":id,"phase":"uploaded","unmatched":ids})).into_response()
+            return match tokio::task::spawn_blocking(move || db.db.restore_preview(&path)).await {
+                Ok(Ok((ids, re_pair))) => {
+                    Json(json!({"operation":id,"phase":"uploaded","unmatched":ids, "re_pair":re_pair}))
+                        .into_response()
                 }
                 _ => bad("无法读取备份中的节点身份"),
             };
@@ -2929,12 +2939,12 @@ mod tests {
             )
         };
         // Warm the same snapshots the HTTP and WebSocket paths send.
-        let _ = live_snapshot(&app, Audience::Admin);
+        let _ = live_snapshot(&app, Audience::Admin).unwrap();
         assert_eq!(patch("  https://provider.example/plans?ref=monitor  ").await.status(), StatusCode::OK);
         let website = "https://provider.example/plans?ref=monitor";
         assert_eq!(app.db.node(id).unwrap().unwrap().website, website);
-        assert!(live_snapshot(&app, Audience::Admin).contains(website));
-        assert!(!live_snapshot(&app, Audience::Public).contains(website));
+        assert!(live_snapshot(&app, Audience::Admin).unwrap().contains(website));
+        assert!(!live_snapshot(&app, Audience::Public).unwrap().contains(website));
 
         for bad in [
             "javascript:alert(1)",
@@ -2956,7 +2966,7 @@ mod tests {
         assert_eq!(patch("http://provider.example/").await.status(), StatusCode::OK);
         assert_eq!(patch("  ").await.status(), StatusCode::OK);
         assert_eq!(app.db.node(id).unwrap().unwrap().website, "");
-        assert!(!live_snapshot(&app, Audience::Admin).contains("provider.example"));
+        assert!(!live_snapshot(&app, Audience::Admin).unwrap().contains("provider.example"));
     }
 
     #[test]
@@ -3116,8 +3126,8 @@ mod tests {
         node(&app, "hidden", false);
         app.db.save_facts(open, &json!({"hostname": "vps-1"}), "198.51.100.9").unwrap();
 
-        let public = live_snapshot(&app, Audience::Public);
-        let admin = live_snapshot(&app, Audience::Admin);
+        let public = live_snapshot(&app, Audience::Public).unwrap();
+        let admin = live_snapshot(&app, Audience::Admin).unwrap();
         // Caching must never let one audience's payload reach the other.
         assert!(!public.as_str().contains("198.51.100.9"), "the public frame must carry no address");
         assert!(!public.as_str().contains("hidden"), "the public frame must carry no private node");
@@ -3127,7 +3137,7 @@ mod tests {
         // same bytes, so the data is modified first.
         node(&app, "late", true);
         assert_eq!(
-            live_snapshot(&app, Audience::Public),
+            live_snapshot(&app, Audience::Public).unwrap(),
             public,
             "the frame is reused, not rebuilt per viewer"
         );
@@ -3140,7 +3150,7 @@ mod tests {
         let _session = connect(&app, id, json!({"cpu":21,"mem_total":1024}));
         task(&app, vec![id]);
         let inventory = LiveOptions { view: Some("inventory".into()), ..Default::default() };
-        let read = |audience| serde_json::from_str::<Value>(&live_snapshot(&app, audience)).unwrap();
+        let read = |audience| serde_json::from_str::<Value>(&live_snapshot(&app, audience).unwrap()).unwrap();
         let panel = read(inventory.audience(true));
         assert_eq!(panel["admin"], true);
         let row = &panel["nodes"][0];
@@ -3203,13 +3213,34 @@ mod tests {
         assert!(anonymous["nodes"][0].get("remark").is_none());
     }
 
+    #[tokio::test]
+    async fn database_failure_cannot_open_private_page_or_publish_empty_inventory() {
+        let app = std::sync::Arc::new(app());
+        let id = node(&app, "kept", true);
+        let old = live_frame(&app, Audience::Public, Format::Legacy).unwrap().0;
+        app.db.conn().execute_batch("ALTER TABLE ping_task RENAME TO unavailable_tasks").unwrap();
+        invalidate_snapshot(&app);
+        let request = || nodes(State(app.clone()), Query(LiveOptions::default()), HeaderMap::new());
+        assert_eq!(request().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        app.db.conn().execute_batch("ALTER TABLE unavailable_tasks RENAME TO ping_task").unwrap();
+        let restored =
+            live_frame(&app, Audience::Public, Format::Delta { after: Some(old), gzip: false }).unwrap();
+        assert_eq!(restored.0, old + 1);
+        app.db.set("public_page", "off").unwrap();
+        assert_eq!(request().await.status(), StatusCode::UNAUTHORIZED);
+        app.db.conn().execute_batch("ALTER TABLE setting RENAME TO unavailable_settings").unwrap();
+        assert_eq!(request().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(stream_audience(&app, None).is_none());
+        assert!(readable(&app, false, id).is_err());
+    }
+
     #[test]
     fn a_public_delta_removes_a_newly_private_node_without_sending_its_fields() {
         let app = app();
         let stays = node(&app, "public", true);
         let hidden = node(&app, "removed", true);
         let read = |admin, after| {
-            let (seq, Some(Message::Text(frame))) = live_frame(
+            let Ok((seq, Some(Message::Text(frame)))) = live_frame(
                 &app,
                 if admin { Audience::Admin } else { Audience::Public },
                 Format::Delta { after, gzip: false },
@@ -3247,13 +3278,13 @@ mod tests {
     fn a_clock_stepping_backwards_does_not_pin_a_stale_frame() {
         let app = app();
         node(&app, "first", true);
-        live_snapshot(&app, Audience::Public);
+        live_snapshot(&app, Audience::Public).unwrap();
 
         // NTP correcting a fresh boot leaves the cached stamp in the future, which
         // does not constitute a young frame.
         app.snapshot[0].lock().unwrap().stamp = Utc::now().timestamp_millis() + 60_000;
         node(&app, "added-after", true);
-        assert!(live_snapshot(&app, Audience::Public).as_str().contains("added-after"));
+        assert!(live_snapshot(&app, Audience::Public).unwrap().as_str().contains("added-after"));
     }
 
     /// The panel sends only a name, and expects the node just added to appear in
@@ -3262,7 +3293,7 @@ mod tests {
     async fn a_node_added_from_the_panel_needs_only_a_name_and_shows_up_at_once() {
         let app = std::sync::Arc::new(app());
         node(&app, "existing", true);
-        assert!(!live_snapshot(&app, Audience::Admin).as_str().contains("added"));
+        assert!(!live_snapshot(&app, Audience::Admin).unwrap().as_str().contains("added"));
 
         let added: Node = serde_json::from_value(json!({"name": "added"})).unwrap();
         // The defaults the panel relies on by omitting them, `public` above all:
@@ -3275,7 +3306,7 @@ mod tests {
         assert_eq!(created.status(), StatusCode::OK);
         // Frames are cached for nearly two seconds, so without dropping the cache
         // the node just added would disappear from the list.
-        assert!(live_snapshot(&app, Audience::Admin).as_str().contains("added"));
+        assert!(live_snapshot(&app, Audience::Admin).unwrap().as_str().contains("added"));
 
         // A name consisting only of spaces is refused and leaves no node behind.
         let blank = Json(serde_json::from_value::<Node>(json!({"name": "   "})).unwrap());
@@ -3572,15 +3603,15 @@ mod tests {
         let open = node(&app, "open", true);
         let hidden = node(&app, "hidden", false);
 
-        assert!(readable(&app, false, open), "a published node is readable by anyone");
-        assert!(!readable(&app, false, hidden), "a private node is not");
-        assert!(!readable(&app, false, 9999), "an unknown id is not");
-        assert!(readable(&app, true, hidden), "the panel sees a private node");
+        assert!(readable(&app, false, open).unwrap(), "a published node is readable by anyone");
+        assert!(!readable(&app, false, hidden).unwrap(), "a private node is not");
+        assert!(!readable(&app, false, 9999).unwrap(), "an unknown id is not");
+        assert!(readable(&app, true, hidden).unwrap(), "the panel sees a private node");
 
         // Switching the public page off closes even a published node.
         app.db.set("public_page", "off").unwrap();
-        assert!(!readable(&app, false, open));
-        assert!(readable(&app, true, open), "and never closes it for the panel");
+        assert!(!readable(&app, false, open).unwrap());
+        assert!(readable(&app, true, open).unwrap(), "and never closes it for the panel");
     }
 
     /// The window ceiling is a scan bound rather than a response bound: the

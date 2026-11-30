@@ -830,7 +830,7 @@ mod tests {
             dispatch_limited(&app, noisy, "local", &report_json("a", tick, 0), 1, &mut pending).unwrap();
         }
         assert_eq!(pending.len(), 1);
-        assert_eq!(app.db.all_traffic()[&noisy].total_rx, 3);
+        assert_eq!(app.db.all_traffic().unwrap()[&noisy].total_rx, 3);
         dispatch_limited(&app, other, "local", &report_json("b", 10, 0), 2, &mut VecDeque::new()).unwrap();
         let first = app.agents.read().unwrap()[&other].last_seen;
         assert!(admit(&app, noisy, Kind::Probe, 1));
@@ -839,13 +839,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1050));
         dispatch_limited(&app, other, "local", &report_json("b", 35, 0), 2, &mut VecDeque::new()).unwrap();
         assert!(app.agents.read().unwrap()[&other].last_seen > first);
-        assert_eq!(app.db.all_traffic()[&other].total_rx, 25);
+        assert_eq!(app.db.all_traffic().unwrap()[&other].total_rx, 25);
         // Reconnect discards the retired session's queue. Its next cumulative
         // reading still covers all bytes observed since the last accepted sample.
         pending.clear();
         dispatch_limited(&app, noisy, "local", &report_json("a", 50, 0), 3, &mut pending).unwrap();
         dispatch_limited(&app, noisy, "local", &report_json("new-boot", 4000, 0), 3, &mut pending).unwrap();
-        assert_eq!(app.db.all_traffic()[&noisy].total_rx, 50);
+        assert_eq!(app.db.all_traffic().unwrap()[&noisy].total_rx, 50);
     }
 
     #[test]
@@ -895,7 +895,7 @@ mod tests {
             assert_eq!(app.agents.read().unwrap()[&id].metrics, good);
         }
         dispatch(&app, id, "ip", &report_json("boot", 2_000, 600)).unwrap();
-        assert_eq!(app.db.all_traffic()[&id].total_rx, 1_000);
+        assert_eq!(app.db.all_traffic().unwrap()[&id].total_rx, 1_000);
     }
 
     /// The lifetime total must never decrease, and must never book bytes nobody
@@ -906,7 +906,7 @@ mod tests {
     fn a_hostile_counter_can_neither_inflate_the_total_nor_wrap_it() {
         let app = app();
         let (id, _held) = connect(&app);
-        let total = || app.db.all_traffic()[&id].total_rx;
+        let total = || app.db.all_traffic().unwrap()[&id].total_rx;
 
         // Both counters, always: `report` pairs them, so omitting one makes the
         // pair unreadable and every assertion below pass for that reason rather
@@ -1259,7 +1259,7 @@ mod tests {
         frame(2, 100).unwrap();
         assert!(frame(1, 10_000).is_err(), "a retired socket must not write traffic");
         frame(2, 200).unwrap();
-        assert_eq!(app.db.all_traffic()[&id].total_rx, 100);
+        assert_eq!(app.db.all_traffic().unwrap()[&id].total_rx, 100);
         assert!(app.agents.read().unwrap().contains_key(&id), "and keeps receiving probe pushes");
     }
 

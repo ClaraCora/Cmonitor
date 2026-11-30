@@ -759,7 +759,7 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
 
     let percent = number(app, "notify_traffic");
     let mut metered = Vec::new();
-    let traffic = if percent > 0 && armed { app.db.all_traffic() } else { HashMap::new() };
+    let traffic = if percent > 0 && armed { app.db.all_traffic()? } else { HashMap::new() };
     for node in nodes.iter().filter(|n| n.traffic_limit > 0) {
         if node.muted_until > now {
             continue;

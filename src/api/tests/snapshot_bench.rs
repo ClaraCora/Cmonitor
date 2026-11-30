@@ -27,13 +27,13 @@ async fn benchmark_live_snapshot() {
             }
         }
         for audience in [Audience::Public, Audience::Admin] {
-            let size = live_snapshot(&app, audience).len();
+            let size = live_snapshot(&app, audience).unwrap().len();
             let rounds = if count == 23 { 30 } else { 12 };
             let mut micros = Vec::with_capacity(rounds);
             for _ in 0..rounds {
                 invalidate_snapshot(&app);
                 let start = Instant::now();
-                std::hint::black_box(live_snapshot(&app, audience));
+                std::hint::black_box(live_snapshot(&app, audience).unwrap());
                 micros.push(start.elapsed().as_micros());
             }
             micros.sort_unstable();
@@ -46,7 +46,7 @@ async fn benchmark_live_snapshot() {
         let mut hits = Vec::new();
         for _ in 0..9 {
             invalidate_snapshot(&app);
-            let size = live_snapshot(&app, Audience::Public).len();
+            let size = live_snapshot(&app, Audience::Public).unwrap().len();
             let start = Instant::now();
             for _ in 0..200 {
                 let r = nodes(State(app.clone()), Query(LiveOptions::default()), HeaderMap::new()).await;

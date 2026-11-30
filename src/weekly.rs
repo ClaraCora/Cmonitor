@@ -162,7 +162,7 @@ pub async fn get(State(app): State<Shared>, headers: HeaderMap) -> Response {
         Ok(None) => (StatusCode::UNAUTHORIZED, "sign-in required").into_response(),
         Err(e) => {
             tracing::warn!("weekly traffic unavailable: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, "weekly traffic unavailable").into_response()
+            (StatusCode::SERVICE_UNAVAILABLE, "weekly traffic unavailable").into_response()
         }
     };
     ([(header::CACHE_CONTROL, "private, no-store")], response).into_response()

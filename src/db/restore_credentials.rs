@@ -20,6 +20,37 @@ fn rows(candidate: &Connection) -> Result<Vec<(i64, String)>> {
     let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
+// A live administrator may have rotated passwords, removed OAuth identities, or
+// disabled a login method since the backup. Restore the policy as one unit,
+// including absent keys. A genuinely uninitialized database can adopt the backup.
+const LOGIN_KEYS: &[&str] = &[
+    "admin_password_hash",
+    "password_login",
+    "github_client_id",
+    "github_client_secret",
+    "github_allowed_users",
+    "github_revision",
+    "github_verified",
+];
+
+pub(super) fn preserve_login(live: &Connection, candidate: &Connection) -> Result<()> {
+    let mut settings = live.prepare_cached("SELECT value FROM setting WHERE key=?")?;
+    let policy = LOGIN_KEYS
+        .iter()
+        .map(|key| settings.query_row([key], |r| r.get::<_, String>(0)).optional())
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !established(live)? && policy.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    for (key, value) in LOGIN_KEYS.iter().zip(policy) {
+        candidate.execute("DELETE FROM setting WHERE key=?", [key])?;
+        if let Some(value) = value {
+            candidate.execute("INSERT INTO setting(key,value) VALUES(?,?)", params![key, value])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn reconcile(live: &Connection, candidate: &Connection) -> Result<()> {
     if !established(live)? {
         return Ok(());
@@ -51,7 +82,7 @@ pub(super) fn reconcile(live: &Connection, candidate: &Connection) -> Result<()>
 }
 
 impl Db {
-    pub fn restore_unmatched(&self, path: &str) -> Result<Vec<i64>> {
+    pub fn restore_preview(&self, path: &str) -> Result<(Vec<i64>, Vec<i64>)> {
         let candidate = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         candidate.execute_batch("PRAGMA trusted_schema=OFF")?;
         let plain:bool=candidate.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='node' AND sql NOT LIKE 'CREATE VIRTUAL%')",[],|r|r.get(0))?;
@@ -59,13 +90,18 @@ impl Db {
         let nodes = rows(&candidate)?;
         let live = self.conn();
         let mut unmatched = Vec::new();
+        let mut re_pair = Vec::new();
         if established(&live)? {
             for (id, token) in nodes {
-                if identity(&live, &token)?.is_none() {
+                if let Some((current, _)) = identity(&live, &token)? {
+                    if live.query_row("SELECT EXISTS(SELECT 1 FROM node_maintenance WHERE node=? AND offline_only=0 AND key_hash IS NOT NULL)", [current], |r| r.get::<_, bool>(0))? {
+                        re_pair.push(id);
+                    }
+                } else {
                     unmatched.push(id);
                 }
             }
         }
-        Ok(unmatched)
+        Ok((unmatched, re_pair))
     }
 }

@@ -79,8 +79,12 @@ pub async fn serve(
     // A closed status page has no public face: anonymous visitors are sent to
     // the panel's sign-in rather than handed a shell whose first fetch fails.
     // Signed-in operators still get the theme.
-    if !app.public_page() && !crate::auth::authed(&app, &headers) {
-        return axum::response::Redirect::to("/clara").into_response();
+    if !crate::auth::authed(&app, &headers) {
+        match app.public_page() {
+            Ok(true) => (),
+            Ok(false) => return axum::response::Redirect::to("/clara").into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
     }
 
     // A page view is what the visitor log counts: the shell itself, never the

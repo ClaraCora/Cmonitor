@@ -112,8 +112,8 @@ impl App {
         Self::new(db, String::new(), PathBuf::from("themes"), tokio::sync::mpsc::channel(1).0)
     }
 
-    pub fn public_page(&self) -> bool {
-        self.db.get("public_page").as_deref() != Some("off")
+    pub fn public_page(&self) -> rusqlite::Result<bool> {
+        Ok(self.db.setting("public_page")?.as_deref() != Some("off"))
     }
 
     /// Whether a session cookie may be marked Secure. With `--site` this follows
@@ -980,11 +980,11 @@ mod tests {
     #[test]
     fn the_public_page_is_on_unless_it_is_switched_off() {
         let app = app("http://x");
-        assert!(app.public_page());
+        assert!(app.public_page().unwrap());
         app.db.set("public_page", "off").unwrap();
-        assert!(!app.public_page());
+        assert!(!app.public_page().unwrap());
         app.db.set("public_page", "on").unwrap();
-        assert!(app.public_page());
+        assert!(app.public_page().unwrap());
     }
 
     /// A stream that ends immediately, standing in for a release.

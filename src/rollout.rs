@@ -667,6 +667,29 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn deletion_stops_old_batch_even_when_node_number_is_reused() {
+        for issued in [false, true] {
+            let app = fixture();
+            assert_eq!(create(&app, &[2, 1], &fleet(&app), NOW).unwrap().status(), 200);
+            if issued {
+                poll(&app, 2, "poll", None, NOW);
+                poll(&app, 2, "apply", Some(1), NOW);
+            }
+            assert!(app.db.delete_node(2).unwrap());
+            let id = app.db.create_node(&Default::default(), "replacement-report").unwrap();
+            assert_eq!(id, 2);
+            node(&app, id, 15, "1.0.0", true, true);
+            assert!(poll(&app, id, "poll", None, NOW + 1).is_null());
+            assert_eq!(
+                snapshot(&app),
+                (
+                    "stopped".into(),
+                    vec![if issued { "unconfirmed" } else { "skipped" }.into(), "skipped".into()]
+                )
+            );
+        }
+    }
+    #[test]
     fn idle_worker_heartbeats_require_current_pairing_and_stop_when_a_batch_starts() {
         let app = fixture();
         let request =

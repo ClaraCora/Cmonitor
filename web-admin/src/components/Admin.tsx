@@ -2264,12 +2264,13 @@ function Data() {
     let submitted = false
     try {
       // A cancelled upload has no effect on the live database.
-      const preview = await upload<{ unmatched?: number[] }>("/db/restore", file, setSent, controller.signal, {
+      const preview = await upload<{ unmatched?: number[]; re_pair?: number[] }>("/db/restore", file, setSent, controller.signal, {
         "x-cmonitor-restore-id": id, "x-cmonitor-identity-preview": "1",
       })
-      if (preview.unmatched?.length && !window.confirm(
-        `备份中有 ${preview.unmatched.length} 台节点无法与本机有效凭据匹配（ID：${preview.unmatched.join("、")}）。恢复后需要为这些节点重新配置上报 Token。继续恢复？`,
-      )) {
+      const changes = []
+      if (preview.unmatched?.length) changes.push(`需重新配置上报 Token 的节点：${preview.unmatched.join("、")}`)
+      if (preview.re_pair?.length) changes.push(`恢复后需重新配对升级器的节点：${preview.re_pair.join("、")}`)
+      if (changes.length && !window.confirm([...changes, "继续恢复？"].join("\n"))) {
         controller.abort()
       }
       if (controller.signal.aborted) throw new DOMException("aborted", "AbortError")
@@ -2426,7 +2427,7 @@ function Data() {
       {pending && (
         <ConfirmDialog
           title="用备份覆盖当前数据？"
-          description={`校验通过后，${pending.name}（${bytes(pending.size)}）将覆盖当前节点、设置和历史记录，所有设备需重新登录。Hub 会先备份当前数据库。`}
+          description={`校验通过后，${pending.name}（${bytes(pending.size)}）将覆盖当前节点、设置和历史记录，本机登录配置将保留，所有设备需重新登录。升级器维护凭据将撤销。Hub 会先备份当前数据库。`}
           confirmLabel={busy === "restore" ? `已上传 ${bytes(sent)} / ${bytes(pending.size)}` : "确认恢复"}
           busy={!!busy}
           canCancelWhileBusy={busy === "restore"}

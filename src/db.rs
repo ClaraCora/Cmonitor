@@ -761,11 +761,14 @@ impl Db {
     // ---- settings ----
 
     pub fn get(&self, key: &str) -> Option<String> {
+        self.setting(key).ok().flatten()
+    }
+
+    pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn()
-            .prepare_cached("SELECT value FROM setting WHERE key = ?1")
-            .ok()?
+            .prepare_cached("SELECT value FROM setting WHERE key = ?1")?
             .query_row([key], |r| r.get(0))
-            .ok()
+            .optional()
     }
 
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
@@ -1136,7 +1139,13 @@ impl Db {
 
     /// False when no node has this id.
     pub fn delete_node(&self, id: i64) -> Result<bool> {
-        let conn = self.conn();
+        let mut writer = self.conn();
+        let conn = writer.transaction()?;
+        if !conn.query_row("SELECT EXISTS(SELECT 1 FROM node WHERE id=?)", [id], |r| r.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+        crate::rollout::revoke_node(&conn, id)?;
+        conn.execute("DELETE FROM setting WHERE key=?", [format!("terminal_node_{id}")])?;
         conn.execute("INSERT OR IGNORE INTO setting VALUES('report_identity_established','1')", [])?;
         crate::pairing::clear_ticket(&conn, id)?;
         // `ping_record` carries no foreign key -- it is WITHOUT ROWID and keyed
@@ -1150,7 +1159,9 @@ impl Db {
         for prefix in ["traffic", "probe", "probe-last", "probe-missing"] {
             conn.execute("DELETE FROM alert_state WHERE key LIKE ?1", [format!("{prefix}:{id}:%")])?;
         }
-        Ok(conn.execute("DELETE FROM node WHERE id = ?1", [id])? > 0)
+        conn.execute("DELETE FROM node WHERE id = ?1", [id])?;
+        conn.commit()?;
+        Ok(true)
     }
 
     /// Only the installation dialog needs the credential. Keep it out of Node.
@@ -1254,15 +1265,13 @@ impl Db {
     /// restart lazily in `accumulate`, on the node's next report, so a node
     /// offline since before a boundary still holds the previous period's bytes on
     /// disk. This is the only reader, so the rule lives in one place.
-    pub fn all_traffic(&self) -> HashMap<i64, Traffic> {
+    pub fn all_traffic(&self) -> rusqlite::Result<HashMap<i64, Traffic>> {
         let conn = self.conn();
-        let Ok(mut stmt) = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(
             "SELECT t.node_id, t.total_rx, t.total_tx, t.month_rx, t.month_tx, t.month_start,
                     t.day_rx, t.day_tx, t.day_start, n.traffic_reset_day, t.period_incomplete, t.history_since
                  FROM traffic t JOIN node n ON n.id = t.node_id",
-        ) else {
-            return HashMap::new();
-        };
+        )?;
         let today = Local::now().date_naive();
         let day = today.to_string();
         let rows = stmt.query_map([], |r| {
@@ -1298,8 +1307,8 @@ impl Db {
                     day_tx,
                 },
             ))
-        });
-        rows.map(|r| r.flatten().collect()).unwrap_or_default()
+        })?;
+        rows.collect()
     }
 
     /// Folds one report's raw kernel counters into the node's running totals.
@@ -2008,6 +2017,7 @@ impl Db {
         tx.execute("UPDATE node_maintenance SET key_hash=NULL", [])?;
         tx.execute("DELETE FROM setting WHERE key GLOB 'maintenance-pair:*'", [])?;
         tx.execute("DELETE FROM setting WHERE key IN ('register_key','register_until')", [])?;
+        restore_credentials::preserve_login(&conn, &tx)?;
         restore_credentials::reconcile(&conn, &tx)?;
         crate::rollout::invalidate_running(
             &tx,
@@ -2313,16 +2323,16 @@ mod tests {
         db.accumulate(id, "boot", Some((123, 456))).unwrap();
         db.conn().execute("UPDATE traffic SET history_since='9999-01-01' WHERE node_id=?1", [id]).unwrap();
         db.update_node(id, &NodePatch { traffic_reset_day: Some(day), ..Default::default() }).unwrap();
-        let t = &db.all_traffic()[&id];
+        let t = &db.all_traffic().unwrap()[&id];
         assert_eq!((t.total_rx, t.total_tx, t.month_rx, t.month_tx), (123, 456, 123, 456));
         assert_eq!(t.month_start, period);
         assert!(t.traffic_incomplete);
         db.set_traffic(id, &TrafficPatch { month_rx: Some(200), month_tx: Some(500), ..Default::default() })
             .unwrap();
-        assert!(!db.all_traffic()[&id].traffic_incomplete);
+        assert!(!db.all_traffic().unwrap()[&id].traffic_incomplete);
         db.accumulate(id, "boot", Some((124, 457))).unwrap();
-        assert_eq!(db.all_traffic()[&id].month_rx, 201);
-        assert_eq!(db.all_traffic()[&id].total_rx, 124);
+        assert_eq!(db.all_traffic().unwrap()[&id].month_rx, 201);
+        assert_eq!(db.all_traffic().unwrap()[&id].total_rx, 124);
     }
 
     #[test]
@@ -2440,15 +2450,26 @@ mod tests {
         let copy = format!("{}.copy", scratch.0);
         let db = Db::open(&scratch.0).unwrap();
         let id = db.create_node(&Node { name: "one".into(), ..Default::default() }, "old").unwrap();
+        db.set("admin_password_hash", "retired-hash").unwrap();
+        db.set("github_allowed_users", "removed-user").unwrap();
         db.backup_into(&copy).unwrap();
         db.reset_token(id, "rotated").unwrap();
         db.reset_token(id, "current").unwrap();
-        assert!(db.restore_unmatched(&copy).unwrap().is_empty());
+        db.set("admin_password_hash", "current-hash").unwrap();
+        db.set("password_login", "off").unwrap();
+        db.conn().execute("DELETE FROM setting WHERE key='github_allowed_users'", []).unwrap();
+        db.conn().execute("INSERT INTO node_maintenance(node,key_hash) VALUES(?,?) ON CONFLICT(node) DO UPDATE SET key_hash=excluded.key_hash",(id,"test-grant")).unwrap();
+        assert_eq!(db.restore_preview(&copy).unwrap().1, vec![id]);
+        assert!(db.restore_preview(&copy).unwrap().0.is_empty());
         db.check_backup(&copy).unwrap();
         let fresh = Db::open(":memory:").unwrap();
         fresh.restore_from(&copy).unwrap();
         assert_eq!(fresh.node_by_token("old").unwrap(), Some(id));
+        assert_eq!(fresh.get("admin_password_hash").as_deref(), Some("retired-hash"));
         db.restore_from(&copy).unwrap();
+        assert_eq!(db.get("admin_password_hash").as_deref(), Some("current-hash"));
+        assert_eq!(db.get("password_login").as_deref(), Some("off"));
+        assert_eq!(db.get("github_allowed_users"), None);
         assert!(db.node_by_token("old").unwrap().is_none());
         assert_eq!(db.node_by_token("current").unwrap(), Some(id));
     }
@@ -2468,7 +2489,7 @@ mod tests {
         db.delete_node(kept).unwrap();
         db.create_node(&Node { name: "after".into(), ..Default::default() }, "token-after").unwrap();
 
-        assert_eq!(db.restore_unmatched(&copy).unwrap(), vec![kept]);
+        assert_eq!(db.restore_preview(&copy).unwrap().0, vec![kept]);
         assert!(db.metrics(kept, 0, 60).unwrap().is_empty());
         db.check_backup(&copy).unwrap();
         db.restore_from(&copy).unwrap();
@@ -2677,7 +2698,7 @@ mod tests {
             "CREATE TRIGGER broken_ledger BEFORE UPDATE ON traffic_daily BEGIN SELECT RAISE(ABORT,'unavailable'); END",
         ).unwrap();
         assert!(db.accumulate(id, "boot", Some((700, 900))).is_err());
-        assert_eq!(db.all_traffic()[&id].total_rx, 0);
+        assert_eq!(db.all_traffic().unwrap()[&id].total_rx, 0);
         assert_eq!(ledger(), Some((0, 0)));
         db.conn().execute_batch("DROP TRIGGER broken_ledger").unwrap();
         let traffic = db.accumulate(id, "boot", Some((700, 900))).unwrap();
@@ -2729,7 +2750,7 @@ mod tests {
             db.accumulate(id, "boot-b", Some((b + round, b + round))).unwrap();
             db.accumulate(id, "boot-a", Some((a + 1_000 + round, a + 1_000 + round))).unwrap();
         }
-        let t = db.all_traffic()[&id].clone();
+        let t = db.all_traffic().unwrap()[&id].clone();
         assert!(t.total_rx < 10_000, "six swaps booked {} bytes, not a lifetime counter", t.total_rx);
     }
 
@@ -2797,7 +2818,7 @@ mod tests {
         let id = node(&db, 1);
         db.accumulate(id, "boot-a", Some((0, 0))).unwrap();
         db.accumulate(id, "boot-a", Some((8_000, 4_000))).unwrap();
-        assert_eq!(db.all_traffic()[&id].day_rx, 8_000, "still today, so it still counts");
+        assert_eq!(db.all_traffic().unwrap()[&id].day_rx, 8_000, "still today, so it still counts");
 
         // Offline across both boundaries, with no report to restart either.
         db.conn()
@@ -2806,7 +2827,7 @@ mod tests {
                 [id],
             )
             .unwrap();
-        let t = db.all_traffic()[&id].clone();
+        let t = db.all_traffic().unwrap()[&id].clone();
         assert_eq!((t.day_rx, t.day_tx), (0, 0), "yesterday's bytes are not today's");
         assert_eq!((t.month_rx, t.month_tx), (0, 0), "last period's bytes are not this period's");
         assert_eq!(t.month_start, period_start(Local::now().date_naive(), 1).to_string());
@@ -2842,7 +2863,7 @@ mod tests {
         db.delete_node(id).unwrap();
         assert!(db.node(id).unwrap().is_none());
         assert_eq!(db.metrics(id, 0, 60).unwrap().len(), 0);
-        assert!(!db.all_traffic().contains_key(&id));
+        assert!(!db.all_traffic().unwrap().contains_key(&id));
 
         // `ping_record` has no foreign key to cascade through, and SQLite reassigns
         // the deleted id to the next node created: without the sweep in
@@ -2954,7 +2975,7 @@ mod tests {
             },
         )
         .unwrap();
-        let t = db.all_traffic().remove(&id).unwrap();
+        let t = db.all_traffic().unwrap().remove(&id).unwrap();
         assert_eq!((t.month_rx, t.month_tx), (300, 100), "the correction reads back as this period's");
 
         let t = db.accumulate(id, "boot-a", Some((500, 50))).unwrap();
@@ -2993,12 +3014,12 @@ mod tests {
         db.accumulate(id, "boot", Some((0, 0))).unwrap();
         db.accumulate(id, "boot", Some((120_000, 10_000))).unwrap();
         db.set_traffic(id, &TrafficPatch { month_tx: Some(3_000), ..Default::default() }).unwrap();
-        let t = db.all_traffic().remove(&id).unwrap();
+        let t = db.all_traffic().unwrap().remove(&id).unwrap();
         assert_eq!((t.total_rx, t.total_tx, t.month_rx, t.month_tx), (120_000, 10_000, 120_000, 3_000));
 
         db.update_node(id, &patch(serde_json::json!({"traffic_reset_day":2}))).unwrap();
         db.set_traffic(id, &TrafficPatch { month_rx: Some(7_000), ..Default::default() }).unwrap();
-        let t = db.all_traffic().remove(&id).unwrap();
+        let t = db.all_traffic().unwrap().remove(&id).unwrap();
         assert_eq!((t.month_rx, t.month_tx), (7_000, 10_000));
         // Correcting only a lifetime total cannot revive the previous month's
         // bytes.
@@ -3006,7 +3027,7 @@ mod tests {
             .execute("UPDATE traffic SET month_start='1999-01-01',month_tx=999 WHERE node_id=?1", [id])
             .unwrap();
         db.set_traffic(id, &TrafficPatch { total_rx: Some(130_000), ..Default::default() }).unwrap();
-        assert_eq!(db.all_traffic()[&id].month_tx, 0);
+        assert_eq!(db.all_traffic().unwrap()[&id].month_tx, 0);
     }
 
     #[test]
@@ -3137,7 +3158,7 @@ mod tests {
 
         db.prune(30).unwrap();
         assert_eq!(db.metrics(id, 0, 60).unwrap().len(), 1);
-        assert_eq!(db.all_traffic()[&id].total_rx, 800);
+        assert_eq!(db.all_traffic().unwrap()[&id].total_rx, 800);
     }
 
     /// The rekeying in `open()`: rows must survive it, and the chart's query must

@@ -56,14 +56,14 @@ impl Snapshot {
         audience: Audience,
         now: i64,
         format: Format,
-        fetch: impl FnOnce() -> Vec<Value>,
-    ) -> (u64, Option<Message>) {
+        fetch: impl FnOnce() -> anyhow::Result<Vec<Value>>,
+    ) -> anyhow::Result<(u64, Option<Message>)> {
         let admin = audience.is_admin();
         if matches!(format, Format::Delta { .. }) {
             self.last_delta_read = Some(now);
         }
         if self.seq == 0 || self.stamp == 0 || !(0..super::SNAPSHOT_TTL_MS).contains(&(now - self.stamp)) {
-            let nodes = fetch();
+            let nodes = fetch()?;
             let next = self.seq + 1;
             // Legacy-only traffic pays no diff cost. Keep the delta warm across
             // a few ticks if an HTTP/legacy reader refreshes the cache first.
@@ -94,18 +94,21 @@ impl Snapshot {
             }
             Format::Delta { after, .. } => {
                 if after == Some(self.seq) {
-                    return (self.seq, None);
+                    return Ok((self.seq, None));
                 }
                 if after == Some(self.seq - 1) {
                     if let Some(delta) = &self.delta {
-                        return (self.seq, Some(delta.message(gzip && self.delta_has_only_public_fields)));
+                        return Ok((
+                            self.seq,
+                            Some(delta.message(gzip && self.delta_has_only_public_fields)),
+                        ));
                     }
                 }
                 self.baseline
                     .get_or_insert_with(|| encode(&Full { admin, nodes: &self.nodes, seq: Some(self.seq) }))
             }
         };
-        (self.seq, Some(bytes.message(gzip && audience == Audience::Public)))
+        Ok((self.seq, Some(bytes.message(gzip && audience == Audience::Public))))
     }
 }
 
@@ -310,20 +313,25 @@ mod tests {
         let mut slot = Snapshot::default();
         let after = |after| Format::Delta { after, gzip: false };
         let first = vec![row(1, 10)];
-        let (_, frame) = slot.read(Audience::Public, 10_000, after(None), || first.clone());
+        let (_, frame) = slot.read(Audience::Public, 10_000, after(None), || Ok(first.clone())).unwrap();
         assert_eq!(decoded(frame.unwrap()), json!({"admin":false,"seq":1,"nodes":first}));
-        let (_, legacy) = slot.read(Audience::Public, 10_001, Format::Legacy, || panic!("cached"));
+        let (_, legacy) = slot.read(Audience::Public, 10_001, Format::Legacy, || panic!("cached")).unwrap();
         assert_eq!(decoded(legacy.unwrap()), json!({"admin":false,"nodes":first}));
-        let (_, frame) = slot.read(Audience::Public, 12_000, after(Some(1)), || vec![row(1, 12)]);
+        let (_, frame) =
+            slot.read(Audience::Public, 12_000, after(Some(1)), || Ok(vec![row(1, 12)])).unwrap();
         let delta = frame.unwrap();
         let Message::Text(first) = &delta else { panic!("text requested") };
-        let (_, cached) = slot.read(Audience::Public, 12_001, after(Some(1)), || panic!("cached"));
+        let (_, cached) = slot.read(Audience::Public, 12_001, after(Some(1)), || panic!("cached")).unwrap();
         let Some(Message::Text(copy)) = cached else { panic!("expected a shared delta") };
         assert_eq!(first.as_ptr(), copy.as_ptr(), "encoded once across viewers");
         assert_eq!(decoded(delta), json!({"base":1,"seq":2,"at":12}));
-        assert!(slot.read(Audience::Public, 12_002, after(Some(2)), || panic!("cached")).1.is_none());
+        assert!(slot
+            .read(Audience::Public, 12_002, after(Some(2)), || panic!("cached"))
+            .unwrap()
+            .1
+            .is_none());
         let latest = vec![row(4, 14)];
-        let (_, full) = slot.read(Audience::Public, 14_000, after(Some(1)), || latest.clone());
+        let (_, full) = slot.read(Audience::Public, 14_000, after(Some(1)), || Ok(latest.clone())).unwrap();
         assert_eq!(decoded(full.unwrap()), json!({"admin":false,"seq":3,"nodes":latest}));
     }
 
@@ -335,7 +343,8 @@ mod tests {
             n["remark"] = json!("operator-only test note");
         }
         let mut read = |at, after, rows: &[Value]| {
-            slot.read(Audience::SignedStatus, at, Format::Delta { after, gzip: true }, || rows.to_vec())
+            slot.read(Audience::SignedStatus, at, Format::Delta { after, gzip: true }, || Ok(rows.to_vec()))
+                .unwrap()
                 .1
                 .unwrap()
         };
@@ -361,21 +370,22 @@ mod tests {
         row["tags"] = json!("large fixture ".repeat(192));
         let mut public = Snapshot::default();
         let format = Format::Delta { after: None, gzip: true };
-        let (_, frame) = public.read(Audience::Public, 20_000, format, || vec![row.clone()]);
+        let (_, frame) = public.read(Audience::Public, 20_000, format, || Ok(vec![row.clone()])).unwrap();
         let Some(Message::Binary(bytes)) = frame else { panic!("large public frame should compress") };
         let public_data = decoded(Message::Binary(bytes.clone()));
-        let (_, second) = public.read(Audience::Public, 20_000, format, || panic!("cached"));
+        let (_, second) = public.read(Audience::Public, 20_000, format, || panic!("cached")).unwrap();
         let Some(Message::Binary(copy)) = second else { panic!("compressed frame expected") };
         assert_eq!(bytes.as_ptr(), copy.as_ptr());
-        let (_, plain) =
-            public.read(Audience::Public, 20_000, Format::Delta { after: None, gzip: false }, || panic!());
+        let (_, plain) = public
+            .read(Audience::Public, 20_000, Format::Delta { after: None, gzip: false }, || panic!())
+            .unwrap();
         let plain = plain.unwrap();
         assert!(matches!(plain, Message::Text(_)));
         assert_eq!(public_data, decoded(plain));
 
         row["token"] = json!("private fixture");
         let mut admin = Snapshot::default();
-        let (_, frame) = admin.read(Audience::Admin, 20_000, format, || vec![row]);
+        let (_, frame) = admin.read(Audience::Admin, 20_000, format, || Ok(vec![row])).unwrap();
         let Some(Message::Text(frame)) = frame else { panic!("an admin frame must remain plain text") };
         assert!(frame.contains("private fixture"));
         assert!(!public_data.to_string().contains("private fixture"));
