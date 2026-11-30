@@ -827,7 +827,18 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
             let Some(agent) = agents.get(&node.id) else { continue };
             let total = agent.metrics["disk_total"].as_f64().unwrap_or(0.0);
             let used = agent.metrics["disk_used"].as_f64().unwrap_or(0.0);
-            if threshold > 0 && total > 0.0 && now - agent.last_seen <= 120 {
+            // Agent 1.2.5 keeps the last complete sample while a mount is
+            // unavailable. Older agents have no completeness flag, so their
+            // established behavior remains unchanged.
+            let sample_complete =
+                agent.metrics.get("disk_sample_complete").and_then(|v| v.as_bool()).unwrap_or(true);
+            let sample_age = agent.metrics.get("disk_sample_age").and_then(|v| v.as_i64()).unwrap_or(0);
+            if threshold > 0
+                && total > 0.0
+                && sample_complete
+                && sample_age <= 120
+                && now - agent.last_seen <= 120
+            {
                 let percent = used / total * 100.0;
                 let key = format!("disk:{}", node.id);
                 let active_key = format!("disk-active:{}", node.id);
