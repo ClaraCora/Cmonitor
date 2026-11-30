@@ -189,6 +189,10 @@ def run():
         assert [i['status'] for i in overview()['batch']['items']] == ['observing'] + ['queued'] * 19
         assert all(n.restarts == 0 for n in followers)
         first.channel.send({'method': 'report', 'params': METRICS})
+        wait(lambda: any(row['id'] == first.id and (row['metrics'] or {}).get('uptime') == 10
+                         for row in admin('/api/nodes')['nodes']), 'complete post-receipt report')
+        assert [i['status'] for i in overview()['batch']['items']] == ['observing'] + ['queued'] * 19
+        first.channel.send({'method': 'report', 'params': dict(METRICS, net_rx_total=371, net_tx_total=108)})
         wait(lambda: [i['status'] for i in overview()['batch']['items']] == ['verified'] + ['ready'] * 19,
              'the original canary to report the pinned version and release every follower')
         barrier = threading.Barrier(19)

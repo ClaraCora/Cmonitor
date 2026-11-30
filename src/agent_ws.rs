@@ -699,6 +699,7 @@ fn report_session(
     let Some(entry) = agents.get_mut(&node_id).filter(|a| session.is_none_or(|s| s == a.session)) else {
         return Ok(());
     };
+    entry.rollout.observe_traffic(&entry.metrics, &metrics);
     entry.rollout.record_report(complete && !entry.rollout.version.is_empty(), now);
     let first = entry.last_seen == 0;
     if first {

@@ -37,6 +37,7 @@ pub struct Live {
     pub version: String,
     pub reported: bool,
     complete_order: i64,
+    traffic_delta: Option<(i64, i64, i64)>, // previous observation order, RX, TX
     seen: i64,
     incomplete_since: i64,
     incomplete_latest: i64,
@@ -49,6 +50,7 @@ impl Live {
     pub fn reset_report(&mut self) {
         self.reported = false;
         self.complete_order = 0;
+        self.traffic_delta = None;
         self.incomplete_since = 0;
         self.incomplete_latest = 0;
     }
@@ -64,6 +66,17 @@ impl Live {
             }
             self.incomplete_latest = now;
         }
+    }
+    pub(crate) fn observe_traffic(&mut self, previous: &Value, current: &Value) {
+        self.traffic_delta = (|| {
+            if !self.reported || previous.get("boot_id")?.as_str()? != current.get("boot_id")?.as_str()? {
+                return None;
+            }
+            let delta = |key: &str| current[key].as_i64()?.checked_sub(previous[key].as_i64()?);
+            let (rx, tx) = (delta("net_rx_total")?, delta("net_tx_total")?);
+            (rx >= 0 && tx >= 0 && (rx > 0 || tx > 0) && rx == delta("total_rx")? && tx == delta("total_tx")?)
+                .then_some((self.complete_order, rx, tx))
+        })();
     }
     fn eligibility(&self, target: &str, now: i64) -> &'static str {
         if !self.tls {
@@ -174,7 +187,7 @@ fn advance(tx: &Transaction, f: &Fleet, now: i64) -> rusqlite::Result<()> {
     if epoch != *EPOCH {
         return invalidate_running(tx, "Hub 已重启，请核对节点版本后重试", now);
     }
-    let mut stmt=tx.prepare("SELECT node,status,previous_session,deadline,attempt,receipt_order FROM upgrade_item WHERE batch=? AND status IN ('ready','waiting','installing','observing','rollback_pending','rolling_back') ORDER BY pos")?;
+    let mut stmt=tx.prepare("SELECT node,status,previous_session,deadline,attempt,receipt_order, pos=0 AND EXISTS (SELECT 1 FROM upgrade_item peer WHERE peer.batch=upgrade_item.batch AND peer.pos>0) FROM upgrade_item WHERE batch=? AND status IN ('ready','waiting','installing','observing','rollback_pending','rolling_back') ORDER BY pos")?;
     let items = stmt
         .query_map([id], |r| {
             Ok((
@@ -184,20 +197,29 @@ fn advance(tx: &Transaction, f: &Fleet, now: i64) -> rusqlite::Result<()> {
                 r.get::<_, i64>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)?,
+                r.get::<_, bool>(6)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // Evaluate already-authorised peers even when another node has stopped the
     // batch. Apply expiration to the expired item itself before skipping siblings.
     let mut failures = Vec::new();
-    for (node, state, old, deadline, attempt, receipt_order) in items {
+    for (node, state, old, deadline, attempt, receipt_order, canary) in items {
         let live = target_session(f, node, &old, &target);
         // The independent worker must acknowledge installation as well as the
         // reporting channel showing the new version. Either identity alone is insufficient.
         if matches!(state.as_str(), "observing" | "rollback_pending")
-            && live.is_some_and(|l| l.reported && l.complete_order > receipt_order)
+            && live.is_some_and(|l| {
+                l.reported
+                    && l.complete_order > receipt_order
+                    && (!canary || l.traffic_delta.is_some_and(|(order, _, _)| order > receipt_order))
+            })
         {
-            set_item(tx, id, node, "verified", "原节点已使用目标版本恢复上报", 0, now)?;
+            let mut reason = String::from("原节点已使用目标版本恢复上报");
+            if let Some((_, rx, tx)) = live.and_then(|l| l.traffic_delta).filter(|_| canary) {
+                reason.push_str(&format!("，网卡与 Hub 入账一致：接收 {rx} B，发送 {tx} B"));
+            }
+            set_item(tx, id, node, "verified", &reason, 0, now)?;
             continue;
         }
         if now < deadline {
@@ -209,6 +231,7 @@ fn advance(tx: &Transaction, f: &Fleet, now: i64) -> rusqlite::Result<()> {
             "observing" if !attempt.is_empty() && stalled(live, now) => {
                 ("rollback_pending", "已确认新版持续上报不完整指标，等待升级器领取回滚", now + ROLLBACK_OFFER)
             }
+            "observing" if canary => ("unconfirmed", "首台新版上报或流量增量未核实，请检查节点", 0),
             "observing" => ("unconfirmed", "等待新版完整上报超时，请核对节点", 0),
             "installing" => ("unconfirmed", "安装许可已发出，安装结果待核实", 0),
             _ => ("unconfirmed", "回滚结果待核实", 0),
@@ -626,6 +649,12 @@ mod tests {
     use super::*;
     use crate::{agent_ws::Agent, db::Db};
     const NOW: i64 = 1800000000;
+    fn complete_pair(live: &mut Live, now: i64) {
+        live.record_report(true, now);
+        let frame = |n| json!({"boot_id":"test","net_rx_total":n,"net_tx_total":0,"total_rx":n,"total_tx":0});
+        live.observe_traffic(&frame(0), &frame(1));
+        live.record_report(true, now);
+    }
     fn node(app: &App, id: i64, session: u64, version: &str, tls: bool, reported: bool) {
         {
             let db = app.db.conn();
@@ -647,7 +676,11 @@ mod tests {
         }
         let mut a = Agent::new(session, tokio::sync::mpsc::channel(1).0);
         a.rollout = Live { tls, version: version.into(), reported, seen: NOW, ..Default::default() };
-        a.rollout.record_report(reported, NOW);
+        if reported {
+            complete_pair(&mut a.rollout, NOW);
+        } else {
+            a.rollout.record_report(false, NOW);
+        }
         app.agents.write().unwrap().insert(id, a);
     }
     fn fixture() -> App {
@@ -911,7 +944,12 @@ mod tests {
         assert!(poll(&app, 2, "poll", None, NOW + 4).is_null());
         assert_eq!(snapshot(&app).1, ["observing", "queued"]);
         app.agents.write().unwrap().get_mut(&1).unwrap().rollout.record_report(true, NOW + 5);
-        assert!(poll(&app, 2, "poll", None, NOW + 5).is_object());
+        assert!(
+            poll(&app, 2, "poll", None, NOW + 5).is_null(),
+            "a post-receipt report alone cannot release peers"
+        );
+        complete_pair(&mut app.agents.write().unwrap().get_mut(&1).unwrap().rollout, NOW + 6);
+        assert!(poll(&app, 2, "poll", None, NOW + 6).is_object());
         assert_eq!(snapshot(&app).1, ["verified", "waiting"]);
     }
 
