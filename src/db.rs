@@ -207,14 +207,6 @@ CREATE TABLE IF NOT EXISTS ping_task (
   interval INTEGER NOT NULL DEFAULT 60
 );
 
--- A target change starts a distinct series. Late Agent results still carry the retired ID.
-CREATE TABLE IF NOT EXISTS ping_segment (
-  id INTEGER PRIMARY KEY,
-  current_id INTEGER NOT NULL REFERENCES ping_task(id) ON DELETE CASCADE,
-  name TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ping_segment_current ON ping_segment(current_id);
-
 CREATE TABLE IF NOT EXISTS ping_node (
   task_id INTEGER NOT NULL REFERENCES ping_task(id) ON DELETE CASCADE,
   node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
@@ -252,6 +244,15 @@ CREATE TABLE IF NOT EXISTS visitor_log (
 "#;
 
 const EXTRA_SCHEMA: &str = r#"
+-- A target change starts a distinct series. Late Agent results still carry the retired ID.
+CREATE TABLE IF NOT EXISTS ping_segment (
+  id INTEGER PRIMARY KEY,
+  current_id INTEGER NOT NULL REFERENCES ping_task(id) ON DELETE CASCADE,
+  name TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ping_segment_current ON ping_segment(current_id);
+
+
 CREATE TABLE IF NOT EXISTS report_token_history (digest TEXT PRIMARY KEY, node INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS upgrade_batch (
  id INTEGER PRIMARY KEY AUTOINCREMENT, epoch TEXT NOT NULL, target TEXT NOT NULL, created INTEGER NOT NULL,
@@ -302,7 +303,8 @@ CREATE TABLE IF NOT EXISTS alert_state (
  key TEXT PRIMARY KEY, value INTEGER NOT NULL
 );
 "#;
-const EXTRA_TABLES: [&str; 11] = [
+const EXTRA_TABLES: [&str; 12] = [
+    "ping_segment",
     "report_token_history",
     "node_maintenance",
     "upgrade_worker",
