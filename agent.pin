@@ -1,7 +1,7 @@
 {
-  "tag": "v1.2.7",
+  "tag": "v1.2.8",
   "sha256": {
-    "aarch64": "7a1561f3198a7dfb06988831d334eddc155b63576aee00130789e8a4105c6d77",
-    "x86_64": "40feab50005b0b6ef6ad0f3aa5a97222009ffc1cfaa5c188ef93ad158a01fe10"
+    "aarch64": "7702dc34fe158e4a16971ed2681db83a645baa39bda8c41adf9169df4559cf52",
+    "x86_64": "ea5d1636112bf4013aec005c76f926c3152aedbdb6aaaf970f5ac42024888304"
   }
 }
