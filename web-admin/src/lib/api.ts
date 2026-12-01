@@ -50,6 +50,9 @@ export type Node = {
   muted_until?: number
   traffic_limit: number
   traffic_mode: string
+  traffic_timezone?: string
+  traffic_reset_time?: string
+  traffic_base?: number
   traffic_reset_day: number
   total_rx: number
   total_tx: number
@@ -134,11 +137,12 @@ export function terminalControl(n: Pick<Node, "online" | "agent_version" | "term
 export function trafficCorrection(
   pristine: Record<string, string>,
   typed: Record<string, string>,
+  base = 1024,
 ): Record<string, number> {
   return Object.fromEntries(
     Object.entries(changes(pristine, typed))
       .filter(([, value]) => String(value).trim() !== "")
-      .map(([key, value]) => [key, Math.round(Number(value) * GIB)]),
+      .map(([key, value]) => [key, Math.round(Number(value) * base ** 3)]),
   )
 }
 

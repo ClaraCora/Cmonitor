@@ -144,8 +144,8 @@ fn node_view(
         "country": node.country,
         "sort": node.sort,
         "public": node.public,
-        "online": current.is_some_and(|a|a.report_state(now)=="fresh"),
-        "report_state": current.map_or("offline", |a|a.report_state(now)),
+        "online": current.is_some_and(|a|a.report_state()=="fresh"),
+        "report_state": current.map_or("offline", |a|a.report_state()),
         // The live entry while connected, the stored one afterwards. Zero means
         // connected but not yet reporting, which is not a timestamp, so it falls
         // back to the stored value and "offline since" survives the gap.
@@ -172,6 +172,9 @@ fn node_view(
         "traffic_limit": node.traffic_limit,
         "traffic_mode": node.traffic_mode,
         "traffic_reset_day": node.traffic_reset_day,
+        "traffic_timezone": node.traffic_timezone,
+        "traffic_reset_time": node.traffic_reset_time,
+        "traffic_base": node.traffic_base,
         "total_rx": traffic.total_rx,
         "total_tx": traffic.total_tx,
         "month_rx": traffic.month_rx,
@@ -958,6 +961,13 @@ pub async fn create_node(
     {
         return bad(message);
     }
+    if let Some(message) = crate::db::billing::validate(
+        Some(&node.traffic_timezone),
+        Some(&node.traffic_reset_time),
+        Some(node.traffic_base),
+    ) {
+        return bad(message);
+    }
     node.name = node.name.trim().to_owned();
     if let Some(message) = normalize_tags(&mut node.tags) {
         return bad(message);
@@ -1150,6 +1160,13 @@ pub async fn update_node(
         if let Some(message) = normalize_website(website) {
             return bad(message);
         }
+    }
+    if let Some(message) = crate::db::billing::validate(
+        node.traffic_timezone.as_deref(),
+        node.traffic_reset_time.as_deref(),
+        node.traffic_base,
+    ) {
+        return bad(message);
     }
     if let Some(message) = node_limits(node.traffic_reset_day, node.price, node.traffic_limit) {
         return bad(message);

@@ -3,6 +3,7 @@
 //! first, with self-describing frames readable via curl or a browser console.
 
 mod limits;
+mod reports;
 use limits::Kind;
 pub(crate) use limits::Limits;
 
@@ -39,7 +40,7 @@ const LIVE_PING_SAMPLES: usize = 20;
 /// One probe's small live window. Historical chart data remains in SQLite; this
 /// window exists only so a status card can show recent jitter and packet loss
 /// without opening the node detail page.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PingReading {
     pub latency: i64,
     pub updated_at: i64,
@@ -93,7 +94,7 @@ pub struct Agent {
     probe_config: Vec<serde_json::Value>,
     probe_starts: HashMap<i64, i64>,
     expected_interval: i64,
-    pub valid_report_at: i64,
+    valid_report_at: Option<Instant>,
     pub terminal_enabled: bool,
     /// Why the agent reported terminal access as unavailable.
     pub terminal_reason: &'static str,
@@ -121,14 +122,23 @@ impl Agent {
     pub fn probe_since(&self, id: i64) -> i64 {
         self.probe_starts.get(&id).copied().unwrap_or(self.probe_started_at)
     }
-    pub fn report_state(&self, now: i64) -> &'static str {
-        if self.valid_report_at == 0 {
-            "pending"
-        } else if now.saturating_sub(self.valid_report_at) > (self.expected_interval * 3).max(120) {
-            "stale"
-        } else {
-            "fresh"
+    pub fn report_state(&self) -> &'static str {
+        match self.valid_report_at {
+            None => "pending",
+            Some(last) if last.elapsed().as_secs() > (self.expected_interval * 3).max(120) as u64 => "stale",
+            Some(_) => "fresh",
         }
+    }
+
+    pub(crate) fn record_valid_report(&mut self, tick: Instant) {
+        if let Some(previous) = self.valid_report_at {
+            let interval = tick.saturating_duration_since(previous).as_secs();
+            if self.expected_interval == 1 && interval > 1 {
+                // Older agents may omit their interval. Learn it from completed reports.
+                self.expected_interval = interval.min(3600) as i64;
+            }
+        }
+        self.valid_report_at = Some(tick);
     }
     pub fn new(session: u64, tx: mpsc::Sender<String>) -> Self {
         Self {
@@ -139,7 +149,7 @@ impl Agent {
             metrics: serde_json::Value::Null,
             pings: HashMap::new(),
             last_seen: 0,
-            valid_report_at: 0,
+            valid_report_at: None,
             expected_interval: 1,
             probe_config: Vec::new(),
             probe_starts: HashMap::new(),
@@ -246,15 +256,20 @@ pub async fn handler(
     let tls = crate::auth::behind_local_proxy(peer.ip().to_canonical())
         && crate::forwarded_proto(&headers) == Some("https");
 
-    upgrade
+    let compact = headers.get(reports::HEADER).is_some_and(|v| v == reports::CODEC);
+    let mut response = upgrade
         .read_buffer_size(crate::api::SOCKET_BUFFER)
         .max_message_size(crate::api::MAX_FRAME)
         .max_frame_size(crate::api::MAX_FRAME)
         .on_upgrade(move |socket| async move {
-            if let Err(e) = serve(app, node_id, ip, token, tls, socket).await {
+            if let Err(e) = serve(app, node_id, ip, token, tls, compact, socket).await {
                 debug!("node {node_id} disconnected: {e:#}");
             }
-        })
+        });
+    if compact {
+        response.headers_mut().insert(reports::HEADER, axum::http::HeaderValue::from_static(reports::CODEC));
+    }
+    response
 }
 
 /// Extracts the node token from `Authorization: Bearer <token>`.
@@ -268,6 +283,7 @@ async fn serve(
     ip: String,
     token: String,
     tls: bool,
+    compact: bool,
     mut socket: WebSocket,
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::channel::<String>(16);
@@ -300,7 +316,7 @@ async fn serve(
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.tick().await; // The first tick completes immediately.
     let mut last_frame = Instant::now();
-    let mut pending = VecDeque::new();
+    let mut stream = ReportStream::new(compact);
     let mut drain = tokio::time::interval(Duration::from_millis(500));
     drain.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -324,9 +340,9 @@ async fn serve(
                 }
                 send_frame(&mut socket, Message::Ping(Vec::new().into()), &mut cancelled).await?;
             }
-            _ = drain.tick(), if !pending.is_empty() => {
+            _ = drain.tick(), if !stream.pending.is_empty() => {
                 if admit(&app, node_id, Kind::Report, 1) {
-                    let metrics = pending.pop_front().unwrap();
+                    let metrics = stream.pending.pop_front().unwrap();
                     if let Err(e) = tokio::task::block_in_place(|| report_session(&app,node_id,metrics,Some(session))) {
                         if admit(&app,node_id,Kind::Other,1) { warn!("node {node_id}: {e:#}"); }
                     }
@@ -348,7 +364,7 @@ async fn serve(
                         anyhow::ensure!(!*cancelled.borrow(), "session replaced");
                     }
                     if let Message::Text(text) = frame {
-                        let result = tokio::task::block_in_place(|| dispatch_limited(&app,node_id,&ip,&text,session,&mut pending));
+                        let result = tokio::task::block_in_place(|| dispatch_limited(&app,node_id,&ip,&text,session,&mut stream));
                         match result {
                             Ok(true) => locate(app.clone(),node_id,ip.clone()),
                             Ok(false) => {}
@@ -412,24 +428,50 @@ fn release(app: &App, node_id: i64, session: u64) -> bool {
 fn dispatch(app: &App, node_id: i64, ip: &str, text: &str) -> Result<bool> {
     dispatch_rpc(app, node_id, ip, text, None, serde_json::from_str(text)?)
 }
+struct ReportStream {
+    pending: VecDeque<serde_json::Value>,
+    decoder: Option<reports::Decoder>,
+    sample: Option<reports::Sample>,
+}
+
+impl ReportStream {
+    fn new(compact: bool) -> Self {
+        Self {
+            pending: VecDeque::new(),
+            decoder: compact.then(reports::Decoder::default),
+            sample: Some(reports::Sample::default()),
+        }
+    }
+}
+
 fn dispatch_limited(
     app: &App,
     node_id: i64,
     ip: &str,
     text: &str,
     session: u64,
-    pending: &mut VecDeque<serde_json::Value>,
+    stream: &mut ReportStream,
 ) -> Result<bool> {
-    let rpc: Rpc = serde_json::from_str(text)?;
+    let mut rpc: Rpc = serde_json::from_str(text)?;
     let kind = match rpc.method.as_ref() {
         "hello" => Kind::Hello,
-        "report" => Kind::Report,
+        "report" | "report.full" | "report.delta" => Kind::Report,
         "ping.result" => Kind::Probe,
         "terminal.ready" | "terminal.output" | "terminal.error" | "terminal.exit" => Kind::Terminal,
         _ => Kind::Other,
     };
-    let mut rpc = rpc;
     if matches!(kind, Kind::Report) {
+        let is_delta = rpc.method == "report.delta";
+        if rpc.method != "report" {
+            let decoder =
+                stream.decoder.as_mut().ok_or_else(|| anyhow::anyhow!("report codec not negotiated"))?;
+            rpc.params = if is_delta { decoder.delta(rpc.params)? } else { decoder.full(rpc.params)? };
+            rpc.method = Cow::Borrowed("report");
+        }
+        if stream.sample.as_mut().is_some_and(|s| s.observe(node_id, text.len(), is_delta)) {
+            stream.sample = None;
+        }
+        let pending = &mut stream.pending;
         if pending.back().is_some_and(|last| last.get("boot_id") == rpc.params.get("boot_id")) {
             pending.pop_back();
         }
@@ -732,11 +774,7 @@ fn report_session(
     // History holds one row per minute; the live view receives every report.
     let store = entry.last_minute != minute;
     if metrics["cpu"].as_f64().is_some() && metrics["mem_total"].as_u64().is_some() {
-        if entry.valid_report_at > 0 && entry.expected_interval == 1 && now - entry.valid_report_at > 1 {
-            // Older Agents do not advertise their interval. Learn slow cadences conservatively.
-            entry.expected_interval = (now - entry.valid_report_at).clamp(1, 3600);
-        }
-        entry.valid_report_at = now;
+        entry.record_valid_report(tick);
     }
     entry.last_seen = now;
     entry.minute.add(&metrics);
@@ -861,27 +899,88 @@ mod tests {
         let other =
             app.db.create_node(&Node { name: "other".into(), ..Default::default() }, "other-token").unwrap();
         app.agents.write().unwrap().insert(other, Agent::new(2, mpsc::channel(4).0));
-        let mut pending = VecDeque::new();
+        let mut stream = ReportStream::new(false);
         for tick in 0..48 {
-            dispatch_limited(&app, noisy, "local", &report_json("a", tick, 0), 1, &mut pending).unwrap();
+            dispatch_limited(&app, noisy, "local", &report_json("a", tick, 0), 1, &mut stream).unwrap();
         }
-        assert_eq!(pending.len(), 1);
+        assert_eq!(stream.pending.len(), 1);
         assert_eq!(app.db.all_traffic().unwrap()[&noisy].total_rx, 3);
-        dispatch_limited(&app, other, "local", &report_json("b", 10, 0), 2, &mut VecDeque::new()).unwrap();
+        dispatch_limited(&app, other, "local", &report_json("b", 10, 0), 2, &mut ReportStream::new(false))
+            .unwrap();
         let first = app.agents.read().unwrap()[&other].last_seen;
         assert!(admit(&app, noisy, Kind::Probe, 1));
         app.agents.write().unwrap().insert(noisy, Agent::new(3, mpsc::channel(4).0));
         assert!(!admit(&app, noisy, Kind::Report, 1), "reconnect must not replenish the budget");
         std::thread::sleep(Duration::from_millis(1050));
-        dispatch_limited(&app, other, "local", &report_json("b", 35, 0), 2, &mut VecDeque::new()).unwrap();
+        dispatch_limited(&app, other, "local", &report_json("b", 35, 0), 2, &mut ReportStream::new(false))
+            .unwrap();
         assert!(app.agents.read().unwrap()[&other].last_seen > first);
         assert_eq!(app.db.all_traffic().unwrap()[&other].total_rx, 25);
         // Reconnect discards the retired session's queue. Its next cumulative
         // reading still covers all bytes observed since the last accepted sample.
-        pending.clear();
-        dispatch_limited(&app, noisy, "local", &report_json("a", 50, 0), 3, &mut pending).unwrap();
-        dispatch_limited(&app, noisy, "local", &report_json("new-boot", 4000, 0), 3, &mut pending).unwrap();
+        stream = ReportStream::new(false);
+        dispatch_limited(&app, noisy, "local", &report_json("a", 50, 0), 3, &mut stream).unwrap();
+        dispatch_limited(&app, noisy, "local", &report_json("new-boot", 4000, 0), 3, &mut stream).unwrap();
         assert_eq!(app.db.all_traffic().unwrap()[&noisy].total_rx, 50);
+    }
+
+    #[test]
+    fn delta_frames_survive_coalescing_missing_counters_and_reconnect() {
+        let app = app();
+        let (id, _held) = connect(&app);
+        let start = (1_i64 << 53) + 9;
+        let baseline = json!({"boot_id":"boot:if:dual","uptime":10,"cpu":1.5,"load":[1,2,3],
+            "mem_total":8000,"mem_used":2000,"swap_total":0,"swap_used":0,"disk_total":50000,
+            "disk_used":42,"disk_sample_age":null,"disk_sample_complete":true,"disk_failed_mounts":0,
+            "net_rx_total":start,"net_tx_total":start,"net_rx":7,"net_tx":8,"tcp":5,"udp":9,"procs":20});
+        let mut stream = ReportStream::new(true);
+        let send = |stream: &mut ReportStream, method: &str, params: serde_json::Value| {
+            dispatch_limited(
+                &app,
+                id,
+                "local",
+                &json!({"method":method,"params":params}).to_string(),
+                1,
+                stream,
+            )
+        };
+        let delta = |step: i64, changes| json!([1, 10 + step, start + step, start + 2 * step, changes]);
+        assert!(send(&mut stream, "report.delta", delta(1, json!({}))).is_err());
+        assert!(send(&mut ReportStream::new(false), "report.full", json!([1, &baseline])).is_err());
+        send(&mut stream, "report.full", json!([1, &baseline])).unwrap();
+        for bad in [
+            json!([2, 10, 12, 11, {}]),
+            json!([1, 10, null, 12, {}]),
+            json!([1,10,12,11,{"boot_id":"another"}]),
+            json!([1,10,12,11,{"load":[1]}]),
+            json!([1, 10, 12, 11]),
+        ] {
+            assert!(send(&mut stream, "report.delta", bad).is_err());
+        }
+        let mut invalid_base = baseline.clone();
+        invalid_base.as_object_mut().unwrap().remove("cpu");
+        assert!(send(&mut stream, "report.full", json!([2, invalid_base])).is_err());
+        send(&mut stream, "report.delta", delta(1, json!({"mem_used":33}))).unwrap();
+        send(&mut stream, "report.delta", json!([1, 12, null, null, {}])).unwrap();
+        assert!(app.agents.read().unwrap()[&id].metrics.get("net_rx_total").is_none());
+        assert_eq!(app.db.all_traffic().unwrap()[&id].total_rx, 1);
+        for step in 3..=20 {
+            send(
+                &mut stream,
+                "report.delta",
+                delta(step, if step == 19 { json!({"cpu":88}) } else { json!({}) }),
+            )
+            .unwrap();
+        }
+        assert_eq!(stream.pending.len(), 1);
+        report_session(&app, id, stream.pending.pop_front().unwrap(), Some(1)).unwrap();
+        let traffic = app.db.all_traffic().unwrap().remove(&id).unwrap();
+        assert_eq!((traffic.total_rx, traffic.total_tx), (20, 40));
+        let metrics = app.agents.read().unwrap()[&id].metrics.clone();
+        assert_eq!(metrics["net_rx_total"], start + 20);
+        assert_eq!(metrics["cpu"], baseline["cpu"]);
+        assert_eq!(metrics["mem_used"], baseline["mem_used"]);
+        assert!(send(&mut ReportStream::new(true), "report.delta", delta(21, json!({}))).is_err());
     }
 
     #[test]
@@ -1290,7 +1389,14 @@ mod tests {
         assert!(!release(&app, id, 1), "a stale session must release nothing");
         assert!(live(), "the reconnected agent stays online");
         let frame = |session, bytes| {
-            dispatch_limited(&app, id, "ip", &report_json("boot", bytes, 0), session, &mut VecDeque::new())
+            dispatch_limited(
+                &app,
+                id,
+                "ip",
+                &report_json("boot", bytes, 0),
+                session,
+                &mut ReportStream::new(false),
+            )
         };
         frame(2, 100).unwrap();
         assert!(frame(1, 10_000).is_err(), "a retired socket must not write traffic");

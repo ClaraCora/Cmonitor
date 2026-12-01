@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { api, changes, GIB, needsInventory, provisioningSite, trafficCorrection, upload, type Node, type PingTask, type VisitorRow } from "@/lib/api"
+import { api, changes, needsInventory, provisioningSite, trafficCorrection, upload, type Node, type PingTask, type VisitorRow } from "@/lib/api"
 import { bytes, CYCLES } from "@/lib/format"
 import { AgentRollout } from "./AgentRollout"
 import { NodeInventory } from "./NodeInventory"
@@ -199,40 +199,57 @@ function NodeForm({ node, onClose, onSaved }: {
 }) {
   const [form, setForm] = useState(node)
   const [calibrate, setCalibrate] = useState(false)
-  const [limitGib, setLimitGib] = useState(String(node.traffic_limit / GIB || ""))
+  const base = form.traffic_base ?? 1024
+  const unit = base ** 3
+  const initialLimit = String(node.traffic_limit / (node.traffic_base ?? 1024) ** 3 || "")
+  const [limitGb, setLimitGb] = useState(initialLimit)
   const [saving, setSaving] = useState(false)
-  const gib = (bytes: number) => String(Number((bytes / GIB).toFixed(3)))
+  const gb = (bytes: number, b: number) => String(Number((bytes / b ** 3).toFixed(9)))
   const [traffic, setTraffic] = useState(() =>
-    Object.fromEntries(TRAFFIC_FIELDS.map(([k]) => [k, gib(node[k])])) as Record<string, string>,
+    Object.fromEntries(TRAFFIC_FIELDS.map(([k]) => [k, gb(node[k], base)])) as Record<string, string>,
   )
   // Compared as entered rather than as bytes: rounding to GB would read as an
   // edit and zero a node that has transferred a few MB.
-  const [pristine] = useState(traffic)
+  const pristine = Object.fromEntries(TRAFFIC_FIELDS.map(([key]) => [key, gb(node[key], base)]))
+  function changeBase(newBase: number) {
+    // Re-express correction fields without marking untouched counters as edits.
+    setTraffic(Object.fromEntries(TRAFFIC_FIELDS.map(([key]) => [key, traffic[key] === pristine[key]
+      ? gb(node[key], newBase) : traffic[key] === "" ? "" : gb(Number(traffic[key]) * unit, newBase)])))
+    set("traffic_base", newBase)
+  }
   const set = <K extends keyof Node>(k: K, v: Node[K]) => setForm((f) => ({ ...f, [k]: v }))
 
-  const canClose = useDirtyGuard(calibrate || JSON.stringify(form) !== JSON.stringify(node) || limitGib !== String(node.traffic_limit / GIB || "") || JSON.stringify(traffic) !== JSON.stringify(pristine), saving)
+  const canClose = useDirtyGuard(calibrate || JSON.stringify(form) !== JSON.stringify(node) || limitGb !== initialLimit || JSON.stringify(traffic) !== JSON.stringify(pristine), saving)
   const close = () => { if (canClose()) onClose() }
 
   async function save() {
     if (!form.name.trim()) return toast.error("请填写节点名称")
-    const patch = changes(node, {
+    // Older snapshots omit merchant settings; compare their effective defaults so a
+    // name-only edit neither recalculates traffic nor prompts for a billing change.
+    const baseline = { ...node, traffic_timezone: node.traffic_timezone ?? "",
+      traffic_reset_time: node.traffic_reset_time ?? "00:00:00", traffic_base: node.traffic_base ?? 1024 }
+    const patch = changes(baseline, {
       name: form.name.trim(),
       website: (form.website ?? "").trim(),
       public: form.public,
       remark: form.remark,
       tags: form.tags,
       traffic_mode: form.traffic_mode,
-      traffic_limit: Math.round(Number(limitGib) * GIB),
+      traffic_limit: limitGb === initialLimit && base === (node.traffic_base ?? 1024)
+        ? node.traffic_limit : Math.round(Number(limitGb) * unit),
+      traffic_timezone: (form.traffic_timezone ?? "").trim(),
+      traffic_reset_time: (form.traffic_reset_time || "00:00:00").padEnd(8, ":00"),
+      traffic_base: base,
       traffic_reset_day: Math.min(31, Math.max(1, Math.round(Number(form.traffic_reset_day) || 1))),
       notify: !!form.notify,
       muted_until: form.muted_until || 0,
     })
-    const correction = trafficCorrection(pristine, traffic)
-    if (calibrate) { correction.month_rx=Math.round(Number(traffic.month_rx)*GIB); correction.month_tx=Math.round(Number(traffic.month_tx)*GIB) }
+    const correction = trafficCorrection(pristine, traffic, base)
+    if (calibrate) { correction.month_rx=Math.round(Number(traffic.month_rx)*unit); correction.month_tx=Math.round(Number(traffic.month_tx)*unit) }
     if ([patch.traffic_limit, ...Object.values(correction)].some((v) => v !== undefined && (!Number.isSafeInteger(v) || v < 0))) {
       return toast.error("流量必须是有效的非负数，且不能超出精确计数范围")
     }
-    if (patch.traffic_reset_day !== undefined && !window.confirm("修改重置日将按已保存的每日明细汇总本期流量。历史不足时会标记为不完整，可手动校正；累计流量不变。继续保存？")) return
+    if ((patch.traffic_reset_day !== undefined || patch.traffic_timezone !== undefined || patch.traffic_reset_time !== undefined) && !window.confirm("修改账期会按已有的完整每日记录重新计算本期用量。历史不足或首日无法拆分时标记为不完整，可手动校正。继续保存？")) return
     setSaving(true)
     try {
       await api(`/nodes/${node.id}`, { method: "PUT", body: JSON.stringify({ ...patch, traffic_correction: correction }) })
@@ -278,8 +295,14 @@ function NodeForm({ node, onClose, onSaved }: {
             />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="商家流量单位" hint="切换单位时，按当前填写的额度数重新计算字节上限。">
+              <Select value={String(base)} onValueChange={(v) => changeBase(Number(v))}>
+                <SelectTrigger aria-label="商家流量单位" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="1024">1 GB = 1024 MB</SelectItem><SelectItem value="1000">1 GB = 1000 MB</SelectItem></SelectContent>
+              </Select>
+            </Field>
             <Field label="每月流量额度 (GB)" hint="留空或 0 不限">
-              <Input type="number" value={limitGib} onChange={(e) => setLimitGib(e.target.value)} placeholder="1024" />
+              <Input type="number" value={limitGb} onChange={(e) => setLimitGb(e.target.value)} placeholder="1024" />
             </Field>
             <Field label="流量计算方式">
               <Select value={form.traffic_mode} onValueChange={(v) => set("traffic_mode", v)}>
@@ -293,6 +316,12 @@ function NodeForm({ node, onClose, onSaved }: {
             </Field>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="商家时区" hint="留空使用 Hub 本地时区。">
+              <Input aria-label="商家时区" maxLength={96} placeholder="例如 Asia/Shanghai" value={form.traffic_timezone ?? ""} onChange={e => set("traffic_timezone", e.target.value)} />
+            </Field>
+            <Field label="流量重置时刻">
+              <Input aria-label="流量重置时刻" type="time" step="1" value={form.traffic_reset_time ?? "00:00:00"} onChange={e => set("traffic_reset_time", e.target.value)} />
+            </Field>
             <Field label="每月重置日" hint="1–31。更改后按每日记录汇总；历史不足会标注，累计流量不变">
               <Input type="number" min={1} max={31} value={form.traffic_reset_day} onChange={(e) => set("traffic_reset_day", Number(e.target.value))} />
             </Field>

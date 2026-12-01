@@ -51,8 +51,7 @@ const ATTEMPTS: i64 = 6;
 /// within both.
 const LISTED: usize = 20;
 
-/// How often connectivity and traffic are examined. An offline alert therefore
-/// trails the grace period by at most this interval.
+/// Time between the end of a sweep and the next observation.
 const SWEEP: Duration = Duration::from_secs(30);
 
 /// A node that returned from an absence longer than the grace period within
@@ -658,6 +657,20 @@ fn batch(event: &'static str, mark: &str, what: &str, items: Vec<(&str, String)>
     Some(Note { event: event.into(), node, title, message, ..Default::default() })
 }
 
+#[derive(Clone, Copy)]
+struct Absence {
+    /// Successful observation time, independent of wall-clock changes.
+    observed_at: i64,
+    /// Age of the last known report at the first observation (can span restarts).
+    age_at_start: i64,
+}
+
+impl Absence {
+    fn duration(self, steady: i64) -> i64 {
+        self.age_at_start.saturating_add(steady - self.observed_at)
+    }
+}
+
 /// Sweep state that need not outlive the process.
 #[derive(Default, Clone)]
 pub struct Watch {
@@ -672,7 +685,7 @@ pub struct Watch {
     /// caught by a single sweep would already be past the grace period. After a
     /// hub restart the first sweep finds every node absent, which also gives each
     /// agent the whole grace period to reconnect.
-    absent: HashMap<i64, i64>,
+    absent: HashMap<i64, Absence>,
     /// Per node, when it last returned from an absence longer than the grace
     /// period. Absences shorter than that, such as an agent restart, do not count.
     returned: HashMap<i64, i64>,
@@ -680,14 +693,16 @@ pub struct Watch {
 
 pub async fn watch(app: Shared) {
     let mut watch = Watch::default();
-    let mut ticker = tokio::time::interval(SWEEP);
+    // Only successful observations advance the grace clock. Database stalls,
+    // failed reads and runtime scheduling delays are time in which the Hub
+    // cannot observe an outage reliably. Never replay missed ticks on release.
+    let mut steady = 0;
     loop {
-        ticker.tick().await;
-        // Synchronous database work, kept off the runtime threads like a report.
-        match tokio::task::block_in_place(|| sweep(&app, &mut watch, Utc::now().timestamp())) {
-            Ok(_) => {}
+        match tokio::task::block_in_place(|| sweep_at(&app, &mut watch, Utc::now().timestamp(), steady)) {
+            Ok(_) => steady += SWEEP.as_secs() as i64,
             Err(e) => warn!("notification sweep failed: {e:#}"),
         }
+        tokio::time::sleep(SWEEP).await;
     }
 }
 
@@ -703,21 +718,13 @@ pub async fn watch(app: Shared) {
 /// silent in both directions. Nothing is recorded as announced while no channel
 /// is configured, so configuring one afterwards still reports nodes already down
 /// and traffic already past a step.
-fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
+fn sweep_at(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note>> {
     let mut next = watch.clone();
-    let notes = sweep_inner(app, &mut next, now)?;
+    let notes = sweep_inner(app, &mut next, now, steady)?;
     *watch = next;
     Ok(notes)
 }
-fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
-    let online: HashSet<i64> = app
-        .agents
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(_, a)| a.report_state(now) == "fresh")
-        .map(|(&id, _)| id)
-        .collect();
+fn sweep_inner(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note>> {
     let nodes = app.db.nodes()?;
     // Node ids are rowids, which SQLite hands to the next node created once the
     // newest is deleted; state kept under a deleted id would pass that node's
@@ -730,18 +737,32 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
     watch.traffic.retain(|id, _| ids.contains(id));
     let grace = number(app, "notify_grace") * 60;
     let armed = !channels(app).is_empty();
+    // Read live connectivity after the database work above. Connections may have
+    // resumed while SQLite was busy servicing backups or maintenance.
+    let online: HashSet<i64> = app
+        .agents
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, a)| a.report_state() == "fresh")
+        .map(|(&id, _)| id)
+        .collect();
     let (mut down, mut up) = (Vec::new(), Vec::new());
     let mut down_changes = Vec::new();
     let mut state_changes = Vec::new();
     for node in &nodes {
         if online.contains(&node.id) {
-            if watch.absent.remove(&node.id).is_some_and(|since| now - since >= grace) {
-                watch.returned.insert(node.id, now);
+            let absence = watch.absent.remove(&node.id);
+            if absence.is_some_and(|a| steady - a.observed_at >= grace) {
+                watch.returned.insert(node.id, steady);
             }
             if armed && node.down_since > 0 {
                 down_changes.push((node.id, 0));
                 if node.muted_until <= now {
-                    up.push((node.name.as_str(), format!("离线 {}", span(now - node.down_since))));
+                    // A restart may have already regained the node before its first sweep.
+                    let duration =
+                        absence.map_or_else(|| now.saturating_sub(node.down_since), |a| a.duration(steady));
+                    up.push((node.name.as_str(), format!("离线 {}", span(duration))));
                 }
             }
             continue;
@@ -751,12 +772,18 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
         if node.last_seen == 0 {
             continue;
         }
-        let since = *watch.absent.entry(node.id).or_insert(now);
+        let last = if node.down_since > 0 { node.down_since } else { node.last_seen };
+        let since = watch
+            .absent
+            .entry(node.id)
+            .or_insert_with(|| Absence { observed_at: steady, age_at_start: now.saturating_sub(last).max(0) })
+            .observed_at;
         let flapping = watch.returned.get(&node.id).is_some_and(|back| since - back < FLAP_WINDOW);
         let wait = if flapping { FLAP_GRACE } else { grace };
-        if armed && node.notify && node.muted_until <= now && node.down_since == 0 && now - since >= wait {
-            down_changes.push((node.id, node.last_seen));
-            down.push((node.name.as_str(), format!("最后上报 {}", clock(node.last_seen))));
+        if armed && node.notify && node.muted_until <= now && node.down_since == 0 && steady - since >= wait {
+            let last = node.last_seen.min(now);
+            down_changes.push((node.id, last));
+            down.push((node.name.as_str(), format!("最后上报 {}", clock(last))));
         }
     }
     let mut notes: Vec<Note> = [batch("offline", "🔴", "离线", down), batch("online", "🟢", "恢复在线", up)]
@@ -808,8 +835,8 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
         let qualifier = if t.traffic_incomplete { "已记录至少" } else { "已用" };
         let detail = format!(
             "{qualifier} {share}%，{} / {}（{mode}），本期自 {} 起",
-            gib(used),
-            gib(node.traffic_limit),
+            provider_gb(used, node.traffic_base),
+            provider_gb(node.traffic_limit, node.traffic_base),
             t.month_start
         );
         metered.push((node.name.as_str(), detail));
@@ -825,26 +852,44 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
         let failures = number(app, "notify_ping_failures") as usize;
         let cooldown = number(app, "notify_cooldown") * 60;
         let tasks = if failures > 0 { app.db.ping_tasks()? } else { Vec::new() };
-        let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
         for node in &nodes {
-            if !node.notify || node.muted_until > now || !agents.contains_key(&node.id) {
+            if !node.notify || node.muted_until > now {
                 state_changes.push((format!("disk:{}", node.id), 0));
                 continue;
             }
-            let Some(agent) = agents.get(&node.id) else { continue };
-            let total = agent.metrics["disk_total"].as_f64().unwrap_or(0.0);
-            let used = agent.metrics["disk_used"].as_f64().unwrap_or(0.0);
+            // The state queries below may block on SQLite. Copy only this node's
+            // alert observations before releasing the read lock so reports and
+            // reconnects can continue while those queries run.
+            let observation = {
+                let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+                agents.get(&node.id).map(|agent| {
+                    let probes = tasks
+                        .iter()
+                        .filter(|task| task.nodes.contains(&node.id))
+                        .map(|task| {
+                            let reading = agent.pings.get(&task.id).cloned();
+                            let last = reading.as_ref().map_or(agent.probe_since(task.id), |r| r.updated_at);
+                            (task, reading, last)
+                        })
+                        .collect::<Vec<_>>();
+                    (
+                        agent.metrics["disk_total"].as_f64().unwrap_or(0.0),
+                        agent.metrics["disk_used"].as_f64().unwrap_or(0.0),
+                        agent.metrics["disk_sample_complete"].as_bool().unwrap_or(true),
+                        agent.metrics["disk_sample_age"].as_i64().unwrap_or(0),
+                        agent.last_seen,
+                        probes,
+                    )
+                })
+            };
+            let Some((total, used, sample_complete, sample_age, last_seen, probes)) = observation else {
+                state_changes.push((format!("disk:{}", node.id), 0));
+                continue;
+            };
             // Agent 1.2.5 keeps the last complete sample while a mount is
             // unavailable. Older agents have no completeness flag, so their
             // established behavior remains unchanged.
-            let sample_complete =
-                agent.metrics.get("disk_sample_complete").and_then(|v| v.as_bool()).unwrap_or(true);
-            let sample_age = agent.metrics.get("disk_sample_age").and_then(|v| v.as_i64()).unwrap_or(0);
-            if threshold > 0
-                && total > 0.0
-                && sample_complete
-                && sample_age <= 120
-                && now - agent.last_seen <= 120
+            if threshold > 0 && total > 0.0 && sample_complete && sample_age <= 120 && now - last_seen <= 120
             {
                 let percent = used / total * 100.0;
                 let key = format!("disk:{}", node.id);
@@ -890,10 +935,8 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
             if failures == 0 {
                 continue;
             }
-            for task in tasks.iter().filter(|task| task.nodes.contains(&node.id)) {
-                let reading = agent.pings.get(&task.id);
-                let stale = now - reading.map_or(agent.probe_since(task.id), |r| r.updated_at)
-                    > task.interval * 2 + 30;
+            for (task, reading, last) in probes {
+                let stale = now - last > task.interval * 2 + 30;
                 let missing_key = format!("probe-missing:{}:{}", node.id, task.id);
                 let missing_active = app.db.alert_value(&missing_key).unwrap_or(0) != 0;
                 if stale && !missing_active {
@@ -994,9 +1037,9 @@ fn clock(ts: i64) -> String {
     Local.timestamp_opt(ts, 0).single().map(|t| t.format("%m-%d %H:%M %:z").to_string()).unwrap_or_default()
 }
 
-/// GiB, labelled GB as in the panel.
-fn gib(bytes: i64) -> String {
-    format!("{:.2} GB", bytes as f64 / (1u64 << 30) as f64)
+fn provider_gb(bytes: i64, base: u16) -> String {
+    let unit = if base == 1000 { 1_000_000_000 } else { 1 << 30 };
+    format!("{:.2} GB", bytes as f64 / f64::from(unit))
 }
 
 #[cfg(test)]
@@ -1007,6 +1050,10 @@ mod tests {
 
     fn app() -> App {
         App::for_test(Db::open(":memory:").unwrap())
+    }
+
+    fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
+        sweep_at(app, watch, now, now)
     }
 
     fn node(app: &App, name: &str, notify: bool, last_seen: i64) -> i64 {
@@ -1022,7 +1069,7 @@ mod tests {
     fn connect(app: &App, id: i64) {
         let (tx, _) = mpsc::channel(1);
         let mut agent = Agent::new(1, tx);
-        agent.valid_report_at = Utc::now().timestamp();
+        agent.record_valid_report(std::time::Instant::now());
         app.agents.write().unwrap().insert(id, agent);
     }
 
@@ -1037,7 +1084,7 @@ mod tests {
         app.agents.write().unwrap().insert(id, Agent::new(2, tx));
         let mut watch = Watch::default();
         assert!(!sweep(&app, &mut watch, now).unwrap().iter().any(|n| n.event == "online"));
-        app.agents.write().unwrap().get_mut(&id).unwrap().valid_report_at = now;
+        app.agents.write().unwrap().get_mut(&id).unwrap().record_valid_report(std::time::Instant::now());
         assert!(sweep(&app, &mut watch, now + 1).unwrap().iter().any(|n| n.event == "online"));
     }
     /// Offline alerts are only marked while a channel exists to carry them.
@@ -1225,6 +1272,51 @@ mod tests {
         assert_eq!(note.message.lines().count(), LISTED + 1);
         assert!(note.message.ends_with("……另外 40 台"));
         assert_eq!(note.node.split(", ").count(), 60);
+    }
+
+    #[test]
+    fn clock_steps_and_stalled_sweeps_cannot_skip_or_extend_the_offline_grace() {
+        let app = app();
+        with_channel(&app);
+        let wall = 1_000_000;
+        let id = node(&app, "clock", true, wall);
+        let mut watch = Watch::default();
+        assert!(sweep_at(&app, &mut watch, wall, 0).unwrap().is_empty());
+        // SQLite or a stalled scheduler can skip many minutes. The next pass gets
+        // one observation, and a subsequent forward NTP step does not add time.
+        assert!(sweep_at(&app, &mut watch, wall + 600, 30).unwrap().is_empty());
+        assert!(sweep_at(&app, &mut watch, wall + 8 * 3600, 60).unwrap().is_empty());
+        // Even after setting the clock backwards, a genuinely absent node is
+        // reported once after the three minutes the Hub actually observed.
+        assert!(sweep_at(&app, &mut watch, wall - 3600, 150).unwrap().is_empty());
+        let notes = sweep_at(&app, &mut watch, wall - 3570, 180).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].event, "offline");
+        assert_eq!(notes[0].message, format!("最后上报 {}", clock(wall - 3570)));
+        assert!(sweep_at(&app, &mut watch, wall - 3540, 210).unwrap().is_empty());
+
+        connect(&app, id);
+        let notes = sweep_at(&app, &mut watch, wall + 24 * 3600, 240).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].event, "online");
+        assert_eq!(notes[0].message, "离线 4 分钟");
+        assert!(sweep_at(&app, &mut watch, wall + 24 * 3600, 270).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stall_followed_by_a_valid_report_publishes_no_outage() {
+        let app = app();
+        with_channel(&app);
+        let wall = 1_000_000;
+        let id = node(&app, "healthy", true, wall);
+        let mut watch = Watch::default();
+        assert!(sweep_at(&app, &mut watch, wall, 0).unwrap().is_empty());
+        assert!(sweep_at(&app, &mut watch, wall + 600, 30).unwrap().is_empty());
+        connect(&app, id);
+        for offset in 2..10 {
+            assert!(sweep_at(&app, &mut watch, wall + 600 + 86400, 30 * offset).unwrap().is_empty());
+        }
+        assert_eq!(app.db.node(id).unwrap().unwrap().down_since, 0);
     }
 
     #[test]

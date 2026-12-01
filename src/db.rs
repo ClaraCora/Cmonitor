@@ -1,6 +1,7 @@
 //! SQLite storage. Short operations share one writer. Long history scans use a
 //! separate WAL reader on file-backed databases so reports can keep committing.
 
+pub(crate) mod billing;
 mod restore_credentials;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -149,6 +150,9 @@ CREATE TABLE IF NOT EXISTS node (
   traffic_limit INTEGER NOT NULL DEFAULT 0,
   traffic_mode  TEXT    NOT NULL DEFAULT 'sum',
   traffic_reset_day INTEGER NOT NULL DEFAULT 1,
+  traffic_timezone TEXT NOT NULL DEFAULT '',
+  traffic_reset_time TEXT NOT NULL DEFAULT '00:00:00',
+  traffic_base INTEGER NOT NULL DEFAULT 1024,
   hostname TEXT NOT NULL DEFAULT '', os TEXT NOT NULL DEFAULT '',
   kernel   TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT '',
   virt     TEXT NOT NULL DEFAULT '', cpu_name TEXT NOT NULL DEFAULT '',
@@ -321,7 +325,7 @@ const EXTRA_TABLES: [&str; 12] = [
 /// Schema revision this build expects, stamped into `PRAGMA user_version`.
 /// Increment it and add a `migrate_to_N` when the schema changes under a
 /// database already in service.
-pub(crate) const SCHEMA_VERSION: i64 = 12;
+pub(crate) const SCHEMA_VERSION: i64 = 13;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -481,6 +485,11 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
         conn.execute("DELETE FROM upgrade_worker", [])?;
         conn.execute("DELETE FROM setting WHERE key IN ('register_key','register_until')", [])?;
     }
+    if from < 13 {
+        add_column(conn, "node", "traffic_timezone TEXT NOT NULL DEFAULT ''")?;
+        add_column(conn, "node", "traffic_reset_time TEXT NOT NULL DEFAULT '00:00:00'")?;
+        add_column(conn, "node", "traffic_base INTEGER NOT NULL DEFAULT 1024")?;
+    }
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(())
 }
@@ -538,6 +547,12 @@ pub struct Node {
     #[serde(default = "one")]
     pub traffic_reset_day: u32,
     #[serde(default)]
+    pub traffic_timezone: String,
+    #[serde(default = "midnight")]
+    pub traffic_reset_time: String,
+    #[serde(default = "binary_base")]
+    pub traffic_base: u16,
+    #[serde(default)]
     pub hostname: String,
     #[serde(default)]
     pub os: String,
@@ -582,6 +597,13 @@ pub struct Node {
     pub down_since: i64,
 }
 
+fn midnight() -> String {
+    "00:00:00".into()
+}
+fn binary_base() -> u16 {
+    1024
+}
+
 fn yes() -> bool {
     true
 }
@@ -606,6 +628,9 @@ pub struct NodePatch {
     pub traffic_limit: Option<i64>,
     pub traffic_mode: Option<String>,
     pub traffic_reset_day: Option<u32>,
+    pub traffic_timezone: Option<String>,
+    pub traffic_reset_time: Option<String>,
+    pub traffic_base: Option<u16>,
     pub notify: Option<bool>,
 }
 
@@ -890,8 +915,8 @@ impl Db {
             // A new node belongs at the end. The caller sends sort 0, which would
             // tie with whatever the last reorder placed first.
             "INSERT INTO node (name, token, sort, public, price, currency, billing_cycle,
-                               expires_at, remark, tags, traffic_limit, traffic_mode, traffic_reset_day, website, created_at)
-             VALUES (?1,?2,(SELECT COALESCE(MAX(sort),-1)+1 FROM node),?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                               expires_at, remark, tags, traffic_limit, traffic_mode, traffic_reset_day, website, created_at, traffic_timezone, traffic_reset_time, traffic_base)
+             VALUES (?1,?2,(SELECT COALESCE(MAX(sort),-1)+1 FROM node),?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
             params![
                 n.name,
                 token,
@@ -906,7 +931,10 @@ impl Db {
                 n.traffic_mode,
                 n.traffic_reset_day,
                 n.website,
-                Utc::now().timestamp()
+                Utc::now().timestamp(),
+                n.traffic_timezone,
+                if n.traffic_reset_time.is_empty() { "00:00:00" } else { &n.traffic_reset_time },
+                if n.traffic_base == 0 { 1024 } else { n.traffic_base }
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -942,8 +970,13 @@ impl Db {
     pub fn update_node(&self, id: i64, n: &NodePatch) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let old_day: Option<u32> =
-            tx.query_row("SELECT traffic_reset_day FROM node WHERE id=?1", [id], |r| r.get(0)).optional()?;
+        let old = tx
+            .query_row(
+                "SELECT traffic_reset_day,traffic_reset_time,traffic_timezone FROM node WHERE id=?1",
+                [id],
+                |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()?;
         let found = tx.execute(
             "UPDATE node SET name=COALESCE(?2,name), sort=COALESCE(?3,sort), public=COALESCE(?4,public),
                              price=COALESCE(?5,price), currency=COALESCE(?6,currency),
@@ -954,7 +987,9 @@ impl Db {
                              traffic_mode=COALESCE(?13,traffic_mode),
                              traffic_reset_day=COALESCE(?14,traffic_reset_day),
                              notify=COALESCE(?15,notify), website=COALESCE(?16,website),
-                             permanent=COALESCE(?17,permanent), muted_until=COALESCE(?18,muted_until)
+                             permanent=COALESCE(?17,permanent), muted_until=COALESCE(?18,muted_until),
+                             traffic_timezone=COALESCE(?19,traffic_timezone), traffic_reset_time=COALESCE(?20,traffic_reset_time),
+                             traffic_base=COALESCE(?21,traffic_base)
              WHERE id=?1",
             params![
                 id,
@@ -974,15 +1009,38 @@ impl Db {
                 n.notify,
                 n.website,
                 n.permanent,
-                n.muted_until
+                n.muted_until, n.traffic_timezone, n.traffic_reset_time, n.traffic_base
             ],
         )?;
         if found > 0 {
-            if let Some(day) = n.traffic_reset_day.filter(|d| Some(*d) != old_day) {
-                let period = period_start(Local::now().date_naive(), day).to_string();
-                tx.execute("UPDATE traffic SET month_rx=(SELECT COALESCE(SUM(rx),0) FROM traffic_daily WHERE node_id=?1 AND day>=?2),
-                    month_tx=(SELECT COALESCE(SUM(tx),0) FROM traffic_daily WHERE node_id=?1 AND day>=?2),
-                    month_start=?2, period_incomplete=(history_since='' OR history_since>?2) WHERE node_id=?1 AND month_start<>?2", params![id, period])?;
+            if let Some((old_day, old_clock, old_zone)) = old {
+                let (day, clock, zone) = (
+                    n.traffic_reset_day.unwrap_or(old_day),
+                    n.traffic_reset_time.as_deref().unwrap_or(&old_clock),
+                    n.traffic_timezone.as_deref().unwrap_or(&old_zone),
+                );
+                if (old_day, old_clock.as_str(), old_zone.as_str()) != (day, clock, zone) {
+                    let now = Utc::now();
+                    let period = billing::period(now, day, clock, zone);
+                    let previous = billing::period(now, old_day, &old_clock, &old_zone);
+                    if previous.start == period.start {
+                        // Same instant in a different calendar: preserve totals and any manual calibration.
+                        tx.execute(
+                            "UPDATE traffic SET month_start=?3 WHERE node_id=?1 AND month_start=?2",
+                            params![id, previous.date.to_string(), period.date.to_string()],
+                        )?;
+                    } else {
+                        // Only complete Hub-local daily buckets can be safely reconstructed.
+                        let first = period.start.date_naive();
+                        let partial = period.start.time() != chrono::NaiveTime::MIN;
+                        let from =
+                            if partial { first.succ_opt().context("invalid ledger start")? } else { first };
+                        tx.execute("UPDATE traffic SET month_rx=(SELECT COALESCE(SUM(rx),0) FROM traffic_daily WHERE node_id=?1 AND day>=?2),
+                            month_tx=(SELECT COALESCE(SUM(tx),0) FROM traffic_daily WHERE node_id=?1 AND day>=?2),
+                            month_start=?3, period_incomplete=(?4 OR history_since='' OR history_since>?5) WHERE node_id=?1",
+                            params![id, from.to_string(), period.date.to_string(), partial, first.to_string()])?;
+                    }
+                }
             }
             if let Some(p) = &n.traffic_correction {
                 apply_traffic(&tx, id, p)?;
@@ -1280,11 +1338,11 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
             "SELECT t.node_id, t.total_rx, t.total_tx, t.month_rx, t.month_tx, t.month_start,
-                    t.day_rx, t.day_tx, t.day_start, n.traffic_reset_day, t.period_incomplete, t.history_since
+                    t.day_rx, t.day_tx, t.day_start, n.traffic_reset_day, t.period_incomplete, t.history_since, n.traffic_reset_time, n.traffic_timezone
                  FROM traffic t JOIN node n ON n.id = t.node_id",
         )?;
-        let today = Local::now().date_naive();
-        let day = today.to_string();
+        let now = Utc::now();
+        let day = now.with_timezone(&Local).date_naive().to_string();
         let rows = stmt.query_map([], |r| {
             // Zero rather than absent: a theme drawing a meter requires a
             // number.
@@ -1295,7 +1353,8 @@ impl Db {
                     (0, 0)
                 }
             };
-            let period = period_start(today, r.get(9)?).to_string();
+            let cycle = billing::period(now, r.get(9)?, r.get_ref(12)?.as_str()?, r.get_ref(13)?.as_str()?);
+            let period = cycle.date.to_string();
             let (month_rx, month_tx) = current(r.get(5)?, &period, r.get(3)?, r.get(4)?);
             let (day_rx, day_tx) = current(r.get(8)?, &day, r.get(6)?, r.get(7)?);
             Ok((
@@ -1310,7 +1369,7 @@ impl Db {
                     } else {
                         {
                             let since: String = r.get(11)?;
-                            since.is_empty() || since > period
+                            since.is_empty() || since > cycle.start.date_naive().to_string()
                         }
                     },
                     month_start: period,
@@ -1334,27 +1393,29 @@ impl Db {
     pub fn accumulate(&self, node_id: i64, boot_id: &str, counters: Option<(i64, i64)>) -> Result<Traffic> {
         let mut connection = self.conn();
         let conn = connection.transaction()?;
-        // Today's ledger and the provider's billing period both follow the Hub's local calendar.
-        let date = Local::now().date_naive();
+        // Daily history stays on the Hub calendar even when the provider cycle uses another zone.
+        let now = Utc::now();
+        let date = now.with_timezone(&Local).date_naive();
         let today = date.to_string();
         let (mut traffic, has_baseline, same_boot, last_rx, last_tx, same_month, same_day) = conn
             .prepare_cached(
                 "SELECT t.boot_id, t.last_rx, t.last_tx, t.total_rx, t.total_tx, t.month_rx, t.month_tx,
-                    t.month_start, t.day_rx, t.day_tx, t.day_start, n.traffic_reset_day, t.history_since, t.period_incomplete
+                    t.month_start, t.day_rx, t.day_tx, t.day_start, n.traffic_reset_day, t.history_since, t.period_incomplete, n.traffic_reset_time, n.traffic_timezone
                  FROM traffic t JOIN node n ON n.id = t.node_id WHERE t.node_id=?1",
             )?
             .query_row([node_id], |row| {
                 // These strings belong to the current SQLite row. Compare them
                 // before stepping the statement so no per-frame copies are needed.
                 let previous_boot = row.get_ref(0)?.as_str()?;
-                let period = period_start(date, row.get(11)?).to_string();
+                let cycle = billing::period(now, row.get(11)?, row.get_ref(14)?.as_str()?, row.get_ref(15)?.as_str()?);
+                let period = cycle.date.to_string();
                 let same_month = row.get_ref(7)?.as_str()? == period;
                 let same_day = row.get_ref(10)?.as_str()? == today;
                 let traffic_incomplete = if same_month {
                     row.get(13)?
                 } else {
                     let since = row.get_ref(12)?.as_str()?;
-                    since.is_empty() || since > period.as_str()
+                    since.is_empty() || since > cycle.start.date_naive().to_string().as_str()
                 };
                 let traffic = Traffic {
                     total_rx: row.get(3)?,
@@ -2212,6 +2273,9 @@ fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
         traffic_limit: n("traffic_limit"),
         traffic_mode: s("traffic_mode"),
         traffic_reset_day: n("traffic_reset_day") as u32,
+        traffic_timezone: s("traffic_timezone"),
+        traffic_reset_time: s("traffic_reset_time"),
+        traffic_base: r.get("traffic_base").unwrap_or(1024),
         hostname: s("hostname"),
         os: s("os"),
         kernel: s("kernel"),
@@ -2237,20 +2301,25 @@ fn apply_traffic(conn: &Connection, node_id: i64, p: &TrafficPatch) -> Result<bo
     if [p.total_rx, p.total_tx, p.month_rx, p.month_tx].into_iter().flatten().any(|v| v < 0) {
         anyhow::bail!("traffic must be non-negative");
     }
-    let Some(reset_day): Option<u32> = conn
-        .query_row("SELECT traffic_reset_day FROM node WHERE id=?1", [node_id], |r| r.get(0))
+    let Some((day, clock, zone)) = conn
+        .query_row(
+            "SELECT traffic_reset_day,traffic_reset_time,traffic_timezone FROM node WHERE id=?1",
+            [node_id],
+            |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+        )
         .optional()?
     else {
         return Ok(false);
     };
-    let period = period_start(Local::now().date_naive(), reset_day).to_string();
+    let cycle = billing::period(Utc::now(), day, &clock, &zone);
+    let period = cycle.date.to_string();
     conn.execute(
             "UPDATE traffic SET total_rx=COALESCE(?2,total_rx), total_tx=COALESCE(?3,total_tx),
                  month_rx=COALESCE(?4,CASE WHEN month_start=?6 THEN month_rx ELSE 0 END),
                  month_tx=COALESCE(?5,CASE WHEN month_start=?6 THEN month_tx ELSE 0 END), month_start=?6,
-                 period_incomplete=CASE WHEN ?4 IS NOT NULL AND ?5 IS NOT NULL THEN 0 WHEN month_start=?6 THEN period_incomplete ELSE (history_since='' OR history_since>?6) END
+                 period_incomplete=CASE WHEN ?4 IS NOT NULL AND ?5 IS NOT NULL THEN 0 WHEN month_start=?6 THEN period_incomplete ELSE (history_since='' OR history_since>?7) END
              WHERE node_id=?1",
-            params![node_id, p.total_rx, p.total_tx, p.month_rx, p.month_tx, period],
+            params![node_id, p.total_rx, p.total_tx, p.month_rx, p.month_tx, period, cycle.start.date_naive().to_string()],
         )?;
     if p.month_rx.is_some() || p.month_tx.is_some() {
         conn.execute(
@@ -2369,6 +2438,76 @@ mod tests {
         db.accumulate(id, "boot", Some((124, 457))).unwrap();
         assert_eq!(db.all_traffic().unwrap()[&id].month_rx, 201);
         assert_eq!(db.all_traffic().unwrap()[&id].total_rx, 124);
+    }
+
+    #[test]
+    fn provider_partial_first_day_is_not_charged_and_calibration_survives_base_only_edit() {
+        let db = db();
+        let id = db
+            .create_node(
+                &Node { name: "meter".into(), traffic_reset_day: 1, ..Default::default() },
+                "provider",
+            )
+            .unwrap();
+        let date = Local::now().date_naive();
+        let clock = "12:34:56";
+        let previous_day = date.pred_opt().unwrap().day();
+        let cycle = billing::period(Utc::now(), previous_day, clock, "");
+        let boundary_day = cycle.start.date_naive();
+        db.conn()
+            .execute(
+                "INSERT INTO traffic_daily(node_id,day,rx,tx) VALUES(?,?,5000,7000),(?,?,250,750)",
+                params![id, boundary_day.to_string(), id, boundary_day.succ_opt().unwrap().to_string()],
+            )
+            .unwrap();
+        let patch = |v| serde_json::from_value::<NodePatch>(v).unwrap();
+        db.update_node(
+            id,
+            &patch(serde_json::json!({"traffic_reset_day":previous_day,"traffic_reset_time":clock})),
+        )
+        .unwrap();
+        let t = db.all_traffic().unwrap().remove(&id).unwrap();
+        assert_eq!((t.month_rx, t.month_tx, t.traffic_incomplete), (250, 750, true));
+        db.set_traffic(id, &TrafficPatch { month_rx: Some(670), month_tx: Some(890), ..Default::default() })
+            .unwrap();
+        db.update_node(id, &patch(serde_json::json!({"traffic_base":1000}))).unwrap();
+        let t = db.all_traffic().unwrap().remove(&id).unwrap();
+        assert_eq!((t.month_rx, t.month_tx, t.traffic_incomplete), (670, 890, false));
+        let node = db.node(id).unwrap().unwrap();
+        assert_eq!(node.traffic_base, 1000);
+        assert_eq!(node.traffic_reset_time, clock);
+        db.accumulate(id, "boot", Some((20, 60))).unwrap();
+        let t = db.accumulate(id, "boot", Some((27, 66))).unwrap();
+        assert_eq!((t.month_rx, t.month_tx, t.day_rx, t.day_tx), (677, 896, 7, 6));
+    }
+
+    #[test]
+    fn v12_migration_preserves_old_ledger_and_merchant_defaults() {
+        let db = db();
+        let id = db
+            .create_node(
+                &Node { name: "legacy".into(), traffic_reset_day: 1, ..Default::default() },
+                "legacy",
+            )
+            .unwrap();
+        db.set_traffic(
+            id,
+            &TrafficPatch { month_rx: Some(7123), month_tx: Some(8910), ..Default::default() },
+        )
+        .unwrap();
+        {
+            let conn = db.conn();
+            conn.execute_batch("ALTER TABLE node DROP COLUMN traffic_timezone;
+                ALTER TABLE node DROP COLUMN traffic_reset_time; ALTER TABLE node DROP COLUMN traffic_base; PRAGMA user_version=12;").unwrap();
+            migrate(&conn, 12).unwrap();
+        }
+        let t = db.all_traffic().unwrap().remove(&id).unwrap();
+        assert_eq!((t.month_rx, t.month_tx), (7123, 8910));
+        let n = db.node(id).unwrap().unwrap();
+        assert_eq!(
+            (n.traffic_base, n.traffic_reset_time.as_str(), n.traffic_timezone.as_str()),
+            (1024, "00:00:00", "")
+        );
     }
 
     #[test]

@@ -48,8 +48,8 @@ function NodeAddresses({ node, copy }: { node: Node; copy: (value: string) => vo
 function NodeTraffic({ node }: { node: Node }) {
   return <div className="tnum space-y-1">
     <div className="flex flex-wrap items-baseline gap-x-1 font-medium">
-      <span>{node.traffic_incomplete && "≥ "}{bytes(monthUsage(node))}</span>
-      <span className="text-xs font-normal text-muted-foreground">/ {node.traffic_limit > 0 ? bytes(node.traffic_limit) : "不限量"}</span>
+      <span>{node.traffic_incomplete && "≥ "}{bytes(monthUsage(node), undefined, node.traffic_base)}</span>
+      <span className="text-xs font-normal text-muted-foreground">/ {node.traffic_limit > 0 ? bytes(node.traffic_limit, undefined, node.traffic_base) : "不限量"}</span>
     </div>
     {node.traffic_incomplete && <div className="text-xs text-muted-foreground">本期历史不完整</div>}
   </div>

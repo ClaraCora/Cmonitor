@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
+import { bytes } from "./format.ts"
 import { addresses, changes, GIB, provisioningSite, supportsTerminal, terminalControl, trafficCorrection } from "./api.ts"
 
 assert.deepEqual(changes({ public: true, price: 5 }, { price: 20 }), { price: 20 })
@@ -21,6 +22,9 @@ assert.deepEqual(trafficCorrection(shown, { ...shown, total_rx: "   " }), {})
 assert.deepEqual(trafficCorrection(shown, { ...shown, total_rx: "0" }), { total_rx: 0 })
 assert.deepEqual(trafficCorrection(shown, { ...shown, total_tx: "3" }), { total_tx: 3 * GIB })
 assert.deepEqual(trafficCorrection(shown, shown), {})
+assert.equal(bytes(1_000_000_000, 2, 1000), "1.00 GB")
+assert.equal(bytes(1_073_741_824), "1.00 GB")
+assert.deepEqual(trafficCorrection(shown, { ...shown, total_tx: "3" }, 1000), { total_tx: 3_000_000_000 })
 // NAT: the public address the connection arrived from leads the private interface.
 assert.deepEqual(addresses({ ip: "203.0.113.7", ipv4: "10.10.2.250", ipv6: "2001:db8::1" }), ["203.0.113.7", "10.10.2.250", "2001:db8::1"])
 assert.deepEqual(addresses({ ip: "203.0.113.7", ipv4: "100.64.0.9" }), ["203.0.113.7", "100.64.0.9"])
