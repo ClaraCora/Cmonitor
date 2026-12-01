@@ -16,7 +16,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -602,21 +602,21 @@ pub fn expiry_digest(app: &App, now: DateTime<Local>) -> Result<Option<Note>> {
     {
         return Ok(None);
     }
-    let mut soon: Vec<(NaiveDate, String)> = app
+    let mut soon: Vec<_> = app
         .db
         .nodes()?
         .into_iter()
         .filter_map(|n| {
-            let date = n.expires_at.as_deref()?.parse::<NaiveDate>().ok()?;
-            (0..=days).contains(&(date - today).num_days()).then_some((date, n.name))
+            let left = crate::db::billing::expiry(&n, now).days?;
+            (0..=days).contains(&left).then_some((left, n.expires_at?, n.name))
         })
         .collect();
     soon.sort();
 
     let items = soon
         .iter()
-        .map(|(date, name)| {
-            let left = match (*date - today).num_days() {
+        .map(|(left, date, name)| {
+            let left = match left {
                 0 => "今天到期".into(),
                 d => format!("还剩 {d} 天"),
             };
@@ -1525,6 +1525,32 @@ mod tests {
         assert_eq!(note.message, "today · 2026-09-15 今天到期\nsoon · 2026-09-20 还剩 5 天");
         assert!(expiry_digest(&app, at(10)).unwrap().is_none(), "once per day");
     }
+    #[test]
+    fn expiry_digest_uses_each_merchants_today() {
+        let app = app();
+        with_channel(&app);
+        // Noon in the Hub's zone always passes the scheduling gate. The two
+        // merchants are 26 hours apart, hence their dates cannot be the same.
+        let now = Local.with_ymd_and_hms(2026, 9, 15, 12, 0, 0).unwrap();
+        let east = now.with_timezone(&chrono_tz::Pacific::Kiritimati).date_naive();
+        let west = now.with_timezone(&chrono_tz::Etc::GMTPlus12).date_naive();
+        for (name, zone) in [("east", "Pacific/Kiritimati"), ("west", "Etc/GMT+12")] {
+            let id = node(&app, name, false, 0);
+            app.db
+                .conn()
+                .execute(
+                    "UPDATE node SET expires_at=?1,traffic_timezone=?2 WHERE id=?3",
+                    (&east.to_string(), zone, id),
+                )
+                .unwrap();
+        }
+        let message = expiry_digest(&app, now).unwrap().unwrap().message;
+        assert_eq!(
+            message,
+            format!("east · {east} 今天到期\nwest · {east} 还剩 {} 天", (east - west).num_days())
+        );
+    }
+
     #[test]
     fn business_acknowledgements_are_checked_without_echoing_credentials() {
         for kind in ["wecom", "dingtalk"] {

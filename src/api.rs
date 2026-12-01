@@ -10,7 +10,7 @@ use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{Local, Months, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -95,9 +95,10 @@ fn node_view(
     traffic: &Traffic,
     tasks: &[&PingTask],
     audience: Audience,
-    now: i64,
-    timezone: &str,
+    now: DateTime<Local>,
 ) -> Value {
+    let expiry = crate::db::billing::expiry(node, now);
+    let now = now.timestamp();
     // The three capacities arrive twice: once in `Facts`, sent at the handshake
     // and stored, and again in every `Metrics`. A machine that gains a disk while
     // the agent is running -- the agent re-reads its mount table every sample so
@@ -165,9 +166,10 @@ fn node_view(
         "billing_cycle": node.billing_cycle,
         "expires_at": node.expires_at,
         "valuation_at": now,
-        "billing_timezone": timezone,
-        "expires_at_epoch": billing_boundary(node.expires_at.as_deref(), 0),
-        "billing_period_start_epoch": billing_boundary(node.expires_at.as_deref(), billing_months(&node.billing_cycle)),
+        "billing_timezone": expiry.offset,
+        "expires_in": expiry.days,
+        "expires_at_epoch": expiry.end,
+        "billing_period_start_epoch": expiry.start,
         "tags": node.tags,
         "traffic_limit": node.traffic_limit,
         "traffic_mode": node.traffic_mode,
@@ -220,25 +222,6 @@ fn node_view(
     view
 }
 
-fn billing_months(cycle: &str) -> u32 {
-    match cycle {
-        "monthly" => 1,
-        "quarterly" => 3,
-        "semiannual" => 6,
-        "yearly" => 12,
-        "biennial" => 24,
-        "triennial" => 36,
-        _ => 0,
-    }
-}
-
-/// Preserve existing Hub-local start-of-day expiry semantics, expose the exact
-/// boundary so every visitor's timezone and clock produce the same estimate.
-fn billing_boundary(date: Option<&str>, months: u32) -> Option<i64> {
-    let date = NaiveDate::parse_from_str(date?, "%Y-%m-%d").ok()?.checked_sub_months(Months::new(months))?;
-    Local.from_local_datetime(&date.and_hms_opt(0, 0, 0)?).earliest().map(|v| v.timestamp())
-}
-
 fn visible_nodes(app: &App, audience: Audience) -> Result<Vec<Value>, anyhow::Error> {
     let full = audience.is_admin();
     let nodes = app.db.nodes()?;
@@ -269,7 +252,6 @@ fn visible_nodes(app: &App, audience: Audience) -> Result<Vec<Value>, anyhow::Er
         HashMap::new()
     };
     let time = Local::now();
-    let timezone = time.offset().to_string();
     let none = Traffic::default();
     Ok(nodes
         .iter()
@@ -285,8 +267,7 @@ fn visible_nodes(app: &App, audience: Audience) -> Result<Vec<Value>, anyhow::Er
                     traffic.get(&n.id).unwrap_or(&none),
                     by_node.get(&n.id).map(Vec::as_slice).unwrap_or_default(),
                     audience,
-                    time.timestamp(),
-                    &timezone,
+                    time,
                 )
             };
             if audience == Audience::SignedStatus {

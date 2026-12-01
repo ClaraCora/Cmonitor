@@ -746,7 +746,20 @@ fn report_session(
     // not survive here either: `accumulate` stores whatever it receives as the
     // next baseline, and a negative baseline would make the following report's
     // delta the counter plus its magnitude.
-    let traffic = app.db.accumulate(node_id, boot_id, counters)?;
+    let cancelled = {
+        let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+        let Some(agent) = agents.get(&node_id).filter(|a| session.is_none_or(|s| s == a.session)) else {
+            return Ok(());
+        };
+        agent.cancel.clone()
+    };
+    // The map is unlocked while waiting for SQLite. Session replacement sets
+    // this flag before the new agent can report. Check it under the writer lock
+    // so a queued frame can never rewind the new session's counter baseline.
+    let Some(traffic) = app.db.accumulate_if_current(node_id, boot_id, counters, || !*cancelled.borrow())?
+    else {
+        return Ok(());
+    };
 
     // The UI displays the hub's accumulated figures, so they are folded into the
     // live payload while the raw kernel counters remain a wire-protocol detail.
@@ -1403,6 +1416,53 @@ mod tests {
         frame(2, 200).unwrap();
         assert_eq!(app.db.all_traffic().unwrap()[&id].total_rx, 100);
         assert!(app.agents.read().unwrap().contains_key(&id), "and keeps receiving probe pushes");
+    }
+
+    #[test]
+    fn a_queued_frame_from_a_retired_session_cannot_rewind_the_ledger() {
+        let app = app();
+        let (id, _held) = connect(&app);
+        let sample = |rx, tx| json!({"boot_id":"b","net_rx_total":rx,"net_tx_total":tx});
+        report_session(&app, id, sample(100, 200), Some(1)).unwrap();
+        let mut old = ReportStream::new(false);
+        old.pending.push_back(sample(120, 225));
+        app.agents.write().unwrap().insert(id, Agent::new(2, mpsc::channel(1).0));
+        report_session(&app, id, sample(150, 250), Some(2)).unwrap();
+        // Use the queue drain's entry point rather than normal RPC dispatch,
+        // where a separate session check would mask this regression.
+        report_session(&app, id, old.pending.pop_front().unwrap(), Some(1)).unwrap();
+        report_session(&app, id, sample(170, 290), Some(2)).unwrap();
+        let t = &app.db.all_traffic().unwrap()[&id];
+        assert_eq!(
+            (t.total_rx, t.total_tx, t.month_rx, t.month_tx, t.day_rx, t.day_tx),
+            (70, 90, 70, 90, 70, 90)
+        );
+    }
+
+    #[test]
+    fn a_session_replaced_while_waiting_for_sqlite_cannot_book_its_sample() {
+        let app = app();
+        let (id, _held) = connect(&app);
+        let sample = |rx, tx| json!({"boot_id":"b","net_rx_total":rx,"net_tx_total":tx});
+        report_session(&app, id, sample(100, 200), Some(1)).unwrap();
+        let old = app.agents.read().unwrap()[&id].cancel.clone();
+        let active = old.sender_count();
+        std::thread::scope(|scope| {
+            let writer = app.db.conn();
+            let blocked = scope.spawn(|| report_session(&app, id, sample(900, 950), Some(1)));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while old.sender_count() == active && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let waiting = old.sender_count() > active;
+            app.agents.write().unwrap().insert(id, Agent::new(2, mpsc::channel(1).0));
+            drop(writer);
+            blocked.join().unwrap().unwrap();
+            assert!(waiting, "the old report must have passed its initial session check");
+        });
+        report_session(&app, id, sample(170, 290), Some(2)).unwrap();
+        let t = &app.db.all_traffic().unwrap()[&id];
+        assert_eq!((t.total_rx, t.total_tx), (70, 90));
     }
 
     #[test]

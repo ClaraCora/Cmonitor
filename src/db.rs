@@ -1381,7 +1381,12 @@ impl Db {
         rows.collect()
     }
 
-    /// Folds one report's raw kernel counters into the node's running totals.
+    #[cfg(test)]
+    pub fn accumulate(&self, node_id: i64, boot_id: &str, counters: Option<(i64, i64)>) -> Result<Traffic> {
+        self.accumulate_if_current(node_id, boot_id, counters, || true)?.context("test session retired")
+    }
+
+    /// Folds one live session's raw kernel counters into the node's running totals.
     ///
     /// A changed boot_id, or a counter that moved backwards, means the kernel
     /// restarted its counting; the total must not follow it downward. `None`
@@ -1390,8 +1395,19 @@ impl Db {
     /// The billing reset day is read here rather than passed in: it is one join
     /// from a row this already reads, and fetching it separately would cost every
     /// report a second acquisition of the single write connection.
-    pub fn accumulate(&self, node_id: i64, boot_id: &str, counters: Option<(i64, i64)>) -> Result<Traffic> {
+    pub(crate) fn accumulate_if_current(
+        &self,
+        node_id: i64,
+        boot_id: &str,
+        counters: Option<(i64, i64)>,
+        is_current: impl FnOnce() -> bool,
+    ) -> Result<Option<Traffic>> {
         let mut connection = self.conn();
+        // A reconnect may have replaced this session while it waited for SQLite.
+        // Once past this check, the successor's reading cannot book until we commit.
+        if !is_current() {
+            return Ok(None);
+        }
         let conn = connection.transaction()?;
         // Daily history stays on the Hub calendar even when the provider cycle uses another zone.
         let now = Utc::now();
@@ -1506,7 +1522,7 @@ impl Db {
             .execute(params![node_id, today, d_rx, d_tx])?;
         }
         conn.commit()?;
-        Ok(traffic)
+        Ok(Some(traffic))
     }
 
     /// Allows the panel to correct a total, for example after moving a node to

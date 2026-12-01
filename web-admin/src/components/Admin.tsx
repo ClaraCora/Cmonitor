@@ -316,7 +316,7 @@ function NodeForm({ node, onClose, onSaved }: {
             </Field>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="商家时区" hint="留空使用 Hub 本地时区。">
+            <Field label="商家时区" hint="用于流量重置、到期提醒和剩余价值。留空使用 Hub 本地时区。">
               <Input aria-label="商家时区" maxLength={96} placeholder="例如 Asia/Shanghai" value={form.traffic_timezone ?? ""} onChange={e => set("traffic_timezone", e.target.value)} />
             </Field>
             <Field label="流量重置时刻">

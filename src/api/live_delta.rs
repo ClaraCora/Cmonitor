@@ -310,6 +310,47 @@ mod tests {
     }
 
     #[test]
+    fn merchant_midnight_updates_the_public_expiry_without_rewriting_other_nodes() {
+        use crate::db::{Node, Traffic};
+        let mk = |id, zone: &str| Node {
+            id,
+            traffic_timezone: zone.into(),
+            expires_at: Some("2026-11-02".into()),
+            billing_cycle: "monthly".into(),
+            ..Default::default()
+        };
+        let (west, east) = (mk(1, "America/Los_Angeles"), mk(2, "Asia/Shanghai"));
+        let frame = |instant: &str| {
+            [&west, &east]
+                .into_iter()
+                .map(|node| {
+                    super::super::node_view(
+                        node,
+                        None,
+                        &Traffic::default(),
+                        &[],
+                        Audience::Public,
+                        instant.parse::<chrono::DateTime<chrono::Utc>>().unwrap().into(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // The coming end of DST makes Nov 1 a 25-hour day in Los Angeles.
+        let old = frame("2026-11-01T06:59:59Z");
+        let new = frame("2026-11-01T07:00:00Z");
+        assert_eq!(old[0]["expires_in"], 2);
+        assert_eq!(new[0]["expires_in"], 1);
+        assert_eq!(new[1]["expires_in"], 1);
+        assert_eq!(new[0]["billing_timezone"], "-07:00");
+        let epoch = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp();
+        assert_eq!(new[0]["expires_at_epoch"], epoch("2026-11-02T08:00:00Z"));
+        assert_eq!(new[0]["billing_period_start_epoch"], epoch("2026-10-02T07:00:00Z"));
+        assert_eq!(new[1]["expires_at_epoch"], epoch("2026-11-01T16:00:00Z"));
+        let delta = serde_json::to_value(changes(&old, &new, 1, 2, epoch("2026-11-01T07:00:00Z"))).unwrap();
+        assert_eq!(delta["patch"], json!([{"id":1,"set":{"expires_in":1}}]));
+    }
+
+    #[test]
     fn spectators_share_frames_and_a_missed_revision_gets_a_new_baseline() {
         let mut slot = Snapshot::default();
         let after = |after| Format::Delta { after, gzip: false };
