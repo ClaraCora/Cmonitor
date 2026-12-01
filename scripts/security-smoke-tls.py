@@ -33,16 +33,18 @@ def prepare(source, work):
 
     main = tree / "src" / "main.rs"
     source = main.read_text()
-    call = "let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), false);"
+    call = "tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), None)"
     if source.count(call) != 1:
         raise ValueError("smoke Agent TLS connector changed; review the fixture against the pinned source")
-    main.write_text(source.replace(call, """
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(rustls::pki_types::CertificateDer::from(&include_bytes!("smoke-ca.der")[..]))?;
-    let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-    let connector = tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(tls));
-    let connect = tokio_tungstenite::connect_async_tls_with_config(request, Some(config), false, Some(connector));
-    """))
+    # Keep the real DNS, dual-stack dial and handshake paths. Only supply the
+    # private test CA in the isolated copy used by the loopback smoke test.
+    connector = """{
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(rustls::pki_types::CertificateDer::from(&include_bytes!("smoke-ca.der")[..]))?;
+        let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        Some(tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(tls)))
+    }"""
+    main.write_text(source.replace(call, call.replace("None", connector)))
 
 
 async def proxy(work, upstream_port, ready):
