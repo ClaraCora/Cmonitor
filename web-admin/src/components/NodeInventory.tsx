@@ -22,8 +22,9 @@ function NodeName({ node }: { node: Node }) {
 
 function NodeStatus({ node }: { node: Node }) {
   const unseen = Date.now() / 1000 - node.last_seen
+  const delayed = node.report_state === "pending" || node.report_state === "stale"
   return <div className="node-status flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-    <span className="node-status-pill" data-online={node.online}><span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{node.report_state === "pending" ? "已连接，等待上报" : node.report_state === "stale" ? "上报延迟" : node.online ? "在线" : "离线"}</span>
+    <span className="node-status-pill" data-state={delayed ? "waiting" : node.online ? "online" : "offline"}><span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-current" />{node.report_state === "pending" ? "等待上报" : node.report_state === "stale" ? "上报延迟" : node.online ? "在线" : "离线"}</span>
     {!node.public && <span className="inline-flex items-center gap-1"><EyeOff aria-hidden="true" className="size-3" />不公开</span>}
     {node.agent_version && <span className="tnum wrap-anywhere">Cagent {node.agent_version}</span>}
     {!node.online && node.last_seen > 0 && unseen >= 60 && <span className="tnum">上次上报于 {uptime(unseen)}前</span>}
@@ -47,7 +48,7 @@ function NodeAddresses({ node, copy }: { node: Node; copy: (value: string) => vo
 
 function NodeTraffic({ node }: { node: Node }) {
   return <div className="tnum space-y-1">
-    <div className="flex flex-wrap items-baseline gap-x-1 font-medium">
+    <div className="flex flex-wrap items-baseline gap-x-1 font-medium [&>span]:wrap-anywhere">
       <span>{node.traffic_incomplete && "≥ "}{bytes(monthUsage(node), undefined, node.traffic_base)}</span>
       <span className="text-xs font-normal text-muted-foreground">/ {node.traffic_limit > 0 ? bytes(node.traffic_limit, undefined, node.traffic_base) : "不限量"}</span>
     </div>
@@ -178,7 +179,7 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
       canMoveUp={canSort && index > 0} canMoveDown={canSort && index < ordered.length - 1} onMove={delta => { void moveNode(index, index + delta) }} />
   }
 
-  return <Card className="node-glass node-inventory @container gap-0 overflow-hidden p-0">
+  return <Card className="node-inventory @container gap-0 overflow-hidden p-0">
     <div className="node-list-tools">
       <div role="group" aria-label="按节点状态筛选" className="node-status-filters">
         {(Object.keys(statusLabels) as InventoryStatus[]).map(key => (
@@ -202,7 +203,7 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
           <NodeStatus node={node} />
           {node.offline_only && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>仅离线升级</span><OfflineUpgradeButton node={node} className="node-offline-command" /></div>}
           <NodeAddresses node={node} copy={copy} />
-          <dl className="flex flex-wrap items-start gap-x-5 gap-y-2 text-sm">
+          <dl className="node-mobile-metrics text-sm">
             <div><dt className="mb-1 text-xs text-muted-foreground">本期流量</dt><dd><NodeTraffic node={node} /></dd></div>
             <div><dt className="mb-1 text-xs text-muted-foreground">价格</dt><dd><NodePrice node={node} /></dd></div>
             <div><dt className="mb-1 text-xs text-muted-foreground">到期</dt><dd className="tnum">{expiry(node)}</dd></div>
@@ -216,11 +217,11 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
             <TableRow>
               <TableHead scope="col" className="w-[15%] pl-4">名称</TableHead>
               <TableHead scope="col" className="w-[16%]">IP</TableHead>
-              <TableHead scope="col" className="w-[9%]">状态</TableHead>
+              <TableHead scope="col" className="w-[10%]">状态</TableHead>
               <TableHead scope="col" className="w-[11%]">流量</TableHead>
               <TableHead scope="col" className="w-[10%]">价格</TableHead>
               <TableHead scope="col" className="w-[10%]">到期</TableHead>
-              <TableHead scope="col" className="pr-4 text-right">操作</TableHead>
+              <TableHead scope="col" className="pr-3 text-center">操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

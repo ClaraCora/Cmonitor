@@ -156,24 +156,26 @@ function AdminApp() {
   return (
     <div className="min-h-svh">
       <a href="#admin-content" className="admin-skip-link">跳转到后台内容</a>
-      <header className="admin-topbar sticky top-0 z-10 border-b backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-2 px-3 sm:gap-4 sm:px-6">
-          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={32} height={32} className="size-8 shrink-0 rounded-lg" />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-baseline gap-2">
-              <a href="/" className="truncate rounded-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-ring" title={me.site_name || "Monitor"}>{me.site_name || "Monitor"}</a>
-              <span title={`内置主题 ${me.embedded_theme_version ?? "未知"} · 当前主题 ${me.active_theme_version ?? "未知"}`} className="shrink-0 text-xs text-muted-foreground">
-                <span className={me.hub_version ? "hidden sm:inline" : ""}>后台</span>
-                {me.hub_version && <span className="font-mono sm:ml-2">Hub v{me.hub_version}</span>}
-              </span>
+      <header className="admin-material sticky top-0 z-10 border-b">
+        <div className="mx-auto flex min-h-16 max-w-[1600px] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 sm:gap-x-4 sm:px-6">
+          <div className="flex min-w-0 flex-[1_1_7rem] items-center gap-2 sm:gap-4">
+            <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={32} height={32} className="size-8 shrink-0 rounded-lg" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <a href="/" className="max-w-full truncate rounded-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-ring" title={me.site_name || "Monitor"}>{me.site_name || "Monitor"}</a>
+                <span title={`内置主题 ${me.embedded_theme_version ?? "未知"} · 当前主题 ${me.active_theme_version ?? "未知"}`} className="min-w-0 text-xs text-muted-foreground wrap-anywhere">
+                  <span className={me.hub_version ? "hidden sm:inline" : ""}>后台</span>
+                  {me.hub_version && <span className="font-mono sm:ml-2">Hub v{me.hub_version}</span>}
+                </span>
+              </div>
+              {subscribed && lastUpdatedAt && <div title="节点状态最近更新" className="tnum flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+                <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${stale ? "bg-warn" : connection === "live" ? "bg-ok" : "bg-muted-foreground"}`} />
+                {stale ? "更新中断" : connection === "live" ? "实时更新" : "轮询更新"}
+                <time dateTime={new Date(lastUpdatedAt).toISOString()} title="最近更新">{new Date(lastUpdatedAt).toLocaleTimeString("zh-CN", { hour12: false })}</time>
+              </div>}
             </div>
-            {subscribed && lastUpdatedAt && <div title="节点状态最近更新" className="tnum flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${stale ? "bg-warn" : connection === "live" ? "bg-ok" : "bg-muted-foreground"}`} />
-              {stale ? "更新中断" : connection === "live" ? "实时更新" : "轮询更新"}
-              <time dateTime={new Date(lastUpdatedAt).toISOString()} title="最近更新">{new Date(lastUpdatedAt).toLocaleTimeString("zh-CN", { hour12: false })}</time>
-            </div>}
           </div>
-          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+          <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-0.5 sm:gap-1">
             <Button variant="ghost" size="sm" className="size-11 sm:w-auto" asChild>
               <a href="/" aria-label="状态面板" title="状态面板"><ExternalLink aria-hidden="true" /><span className="hidden sm:inline">状态面板</span></a>
             </Button>

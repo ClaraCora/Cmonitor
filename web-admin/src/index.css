@@ -12,8 +12,8 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* The same iOS palette as the public theme: one product, one look. Cards are
-   translucent and frost the wallpaper; popovers and dialogs stay opaque. */
+/* The wallpaper shows around the content. Blur is reserved for navigation and
+   toolbars, while tables and forms use stable surfaces. */
 :root {
   color-scheme: light;
   --radius: 0.75rem;
@@ -53,8 +53,11 @@
   --control-selection: oklch(0.62 0.19 256 / 12%);
   --control-selection-hover: oklch(0.62 0.19 256 / 17%);
   --control-selection-edge: oklch(0.55 0.16 256 / 23%);
-  --admin-chrome: oklch(0.975 0.012 248 / 88%);
-  --admin-glass: oklch(0.99 0.007 248 / 74%);
+  --admin-chrome: #f2f7fc;
+  --admin-surface: #f9fbfd;
+  --admin-surface-inset: #edf2f8;
+  --admin-glass: rgb(246 251 255 / 78%);
+  --admin-highlight: rgb(255 255 255 / 75%);
   --admin-divider: oklch(0.52 0.035 253 / 23%);
   --switch-off: oklch(0.55 0.025 252);
   --admin-inset: oklch(0.51 0.04 256 / 6%);
@@ -103,8 +106,11 @@
   --control-selection: oklch(0.66 0.16 252 / 19%);
   --control-selection-hover: oklch(0.66 0.16 252 / 26%);
   --control-selection-edge: oklch(0.71 0.13 249 / 31%);
-  --admin-chrome: oklch(0.19 0.024 256 / 92%);
-  --admin-glass: oklch(0.235 0.025 256 / 78%);
+  --admin-chrome: #141d2b;
+  --admin-surface: #18212e;
+  --admin-surface-inset: #222d3d;
+  --admin-glass: rgb(22 32 47 / 82%);
+  --admin-highlight: rgb(218 235 255 / 11%);
   --admin-divider: oklch(0.83 0.055 250 / 21%);
   --switch-off: oklch(0.53 0.028 252);
   --admin-inset: oklch(0.86 0.035 252 / 7%);
@@ -175,17 +181,37 @@
 /* Tabular figures keep live numbers from shifting as they update. */
 .tnum { font-variant-numeric: tabular-nums; }
 
-.admin-topbar {
-  background-color: var(--admin-chrome);
+.admin-material {
+  background: var(--admin-chrome);
   border-color: var(--admin-divider);
+  box-shadow: inset 0 1px 0 var(--admin-highlight), 0 3px 12px rgb(10 20 38 / 7%);
 }
 
-.admin-nav, .admin-load-state {
-  background-color: var(--admin-glass);
-  border-color: var(--admin-divider);
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .admin-material {
+    background-color: var(--admin-glass);
+    -webkit-backdrop-filter: blur(22px) saturate(135%);
+    backdrop-filter: blur(22px) saturate(135%);
+  }
 }
 
-.admin-nav { backdrop-filter: blur(12px); }
+.admin-load-state { background: var(--admin-surface); border-color: var(--admin-divider); }
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .admin-material { background: var(--admin-chrome); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+@media (prefers-contrast: more) {
+  :root, .dark {
+    --admin-divider: var(--muted-foreground);
+    --control-selection-edge: var(--control-accent);
+    --field-edge: var(--muted-foreground);
+  }
+}
+
+@media (forced-colors: active) {
+  .admin-material { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
 
 .admin-page-header {
   display: flex;
@@ -314,7 +340,7 @@
   padding: .1875rem .25rem;
   border: 1px solid var(--admin-divider);
   border-radius: .75rem;
-  background: var(--admin-glass);
+  background: var(--admin-surface);
   color: var(--control-accent);
 }
 .section-links > svg { margin-inline: .375rem .125rem; }
@@ -382,6 +408,11 @@
 }
 
 .admin-choice:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; box-shadow: none; }
+
+@media (forced-colors: active) {
+  .admin-choice:is([aria-pressed="true"], [aria-current="page"]) { outline: 1px solid Highlight; outline-offset: -2px; }
+  .admin-choice:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
+}
 
 .terminal-surface .xterm { height: 100%; }
 .terminal-surface .xterm-viewport { background: #0d1117 !important; }

@@ -228,6 +228,11 @@ async function main() {
           })
         })
         assert.equal(clipped, false, `node actions fit their row and viewport at ${width}px`)
+        if (width < 768) {
+          const touchTargets = await firstActions.getByRole('button').evaluateAll(buttons =>
+            buttons.map(button => [button.getBoundingClientRect().width, button.getBoundingClientRect().height]))
+          assert(touchTargets.length === 9 && touchTargets.every(([w,h]) => w >= 44 && h >= 44), `nine 44px touch targets at ${width}px`)
+        }
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `nodes fit at ${width}px`)
         if ([390, 768, 1086, 1440].includes(width)) {
           await page.mouse.move(0, 0)
@@ -297,6 +302,12 @@ async function main() {
       await page.getByLabel('名称',{exact:true}).waitFor()
       await region.selectOption({label:'香港（HK）'})
       await page.screenshot({animations:"disabled",path:path.join(output,'editor-mobile.png')})
+      const save = dialog.getByRole('button',{name:'保存',exact:true})
+      const saveBeforeScroll = await save.boundingBox()
+      const notifications = dialog.getByRole('heading',{name:'显示与通知',exact:true})
+      assert.equal(await notifications.evaluate(el => el.getBoundingClientRect().top < el.closest('.node-editor-body').getBoundingClientRect().bottom), false)
+      await notifications.scrollIntoViewIfNeeded()
+      assert.deepEqual(await save.boundingBox(), saveBeforeScroll, 'saving stays within reach after scrolling the editor')
       await dialog.getByRole('button',{name:'保存',exact:true}).tap()
       await dialog.waitFor({state:'hidden'})
       assert.equal(JSON.parse(writes.filter(w=>w.pathname===`/api/nodes/${nodes[0].id}`).at(-1).body).country_override,'HK')

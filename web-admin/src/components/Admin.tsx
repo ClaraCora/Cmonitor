@@ -37,6 +37,10 @@ const nodeRegions = regionCodes.trim().split(/\s+/).map(code => ({
   label: regionNames.of(code) || code,
 })).sort((a, b) => a.label.localeCompare(b.label, "zh-CN"))
 
+function regionLabel(code: string) {
+  return nodeRegions.find(region => region.code === code)?.label ?? code
+}
+
 function copy(text: string) {
   if (!navigator.clipboard) {
     toast.error("当前浏览器无法访问剪贴板，请手动复制")
@@ -272,125 +276,139 @@ function NodeForm({ node, onClose, onSaved }: {
 
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{node.name}</DialogTitle>
+      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="node-editor sm:max-w-xl" showCloseButton={false}>
+        <DialogHeader className="node-editor-header">
+          <DialogTitle>编辑节点</DialogTitle>
+          <DialogDescription>{node.name}</DialogDescription>
         </DialogHeader>
-        <div className="space-y-5">
-          <Field label="名称">
-            <Input value={form.name} onChange={(e) => set("name", e.target.value)} />
-          </Field>
-          <Field label="所属地区" hint="用于节点展示、地图和地区筛选。自动识别按节点连接 Hub 的 IP 查询。">
-            <NativeSelect value={form.country_override ?? ""} onChange={(e) => set("country_override", e.target.value)}>
-              <option value="">自动识别{node.country_detected ? `（${nodeRegions.find(({ code }) => code === node.country_detected)?.label ?? node.country_detected}）` : ""}</option>
-              {nodeRegions.map(({ code, label }) => <option key={code} value={code}>{label}（{code}）</option>)}
-            </NativeSelect>
-          </Field>
-          <Field label="官网地址" hint="填写完整的 HTTP 或 HTTPS 地址；登录后在展示页的 VPS 名称后显示官网按钮，留空不显示。">
-            <Input
-              type="url"
-              aria-label="官网地址"
-              value={form.website ?? ""}
-              maxLength={2048}
-              onChange={(e) => set("website", e.target.value)}
-              placeholder="https://example.com"
-            />
-          </Field>
-          <Field
-            label="标签"
-            hint={<>多个标签使用分号（;）分隔；在标签末尾添加颜色，例如 1Gbps&lt;green&gt;。<a className="underline underline-offset-2 hover:text-foreground" href="https://www.radix-ui.com/themes/docs/theme/color" target="_blank" rel="noreferrer">查看可用颜色</a></>}
-          >
-            <Input
-              value={form.tags ?? ""}
-              maxLength={512}
-              onChange={(e) => set("tags", e.target.value)}
-              placeholder="二网精品; 1Gbps<green>"
-            />
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="商家流量单位" hint="切换单位时，按当前填写的额度数重新计算字节上限。">
-              <Select value={String(base)} onValueChange={(v) => changeBase(Number(v))}>
-                <SelectTrigger aria-label="商家流量单位" className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem value="1024">1 GB = 1024 MB</SelectItem><SelectItem value="1000">1 GB = 1000 MB</SelectItem></SelectContent>
-              </Select>
+        <div className="node-editor-body">
+          <section className="node-editor-section space-y-4">
+            <h3>基本资料</h3>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="名称">
+                <Input value={form.name} onChange={(e) => set("name", e.target.value)} />
+              </Field>
+              <Field label="所属地区" hint={form.country_override && node.country_detected
+                ? `IP 自动识别为${regionLabel(node.country_detected)}，前台使用手动选择。`
+                : "用于前台展示、地图和地区筛选。"}>
+                <NativeSelect value={form.country_override ?? ""} onChange={(e) => set("country_override", e.target.value)}>
+                  <option value="">自动识别{node.country_detected ? `（${regionLabel(node.country_detected)}）` : ""}</option>
+                  {nodeRegions.map(({ code, label }) => <option key={code} value={code}>{label}（{code}）</option>)}
+                </NativeSelect>
+              </Field>
+            </div>
+            <Field label="官网地址" hint="填写完整的 HTTP 或 HTTPS 地址；登录后在展示页的 VPS 名称后显示官网按钮，留空不显示。">
+              <Input
+                type="url"
+                aria-label="官网地址"
+                value={form.website ?? ""}
+                maxLength={2048}
+                onChange={(e) => set("website", e.target.value)}
+                placeholder="https://example.com"
+              />
             </Field>
-            <Field label="每月流量额度 (GB)" hint="留空或 0 不限">
-              <Input type="number" value={limitGb} onChange={(e) => setLimitGb(e.target.value)} placeholder="1024" />
-            </Field>
-            <Field label="流量计算方式">
-              <Select value={form.traffic_mode} onValueChange={(v) => set("traffic_mode", v)}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {Object.entries(TRAFFIC_MODES).map(([k, v]) => (
-                    <SelectItem key={k} value={k}>{v}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="商家时区" hint="用于流量重置、到期提醒和剩余价值。留空使用 Hub 本地时区。">
-              <Input aria-label="商家时区" maxLength={96} placeholder="例如 Asia/Shanghai" value={form.traffic_timezone ?? ""} onChange={e => set("traffic_timezone", e.target.value)} />
-            </Field>
-            <Field label="流量重置时刻">
-              <Input aria-label="流量重置时刻" type="time" step="1" value={form.traffic_reset_time ?? "00:00:00"} onChange={e => set("traffic_reset_time", e.target.value)} />
-            </Field>
-            <Field label="每月重置日" hint="1–31。更改后按每日记录汇总；历史不足会标注，累计流量不变">
-              <Input type="number" min={1} max={31} value={form.traffic_reset_day} onChange={(e) => set("traffic_reset_day", Number(e.target.value))} />
+            <Field
+              label="标签"
+              hint={<>多个标签使用分号（;）分隔；在标签末尾添加颜色，例如 1Gbps&lt;green&gt;。<a className="underline underline-offset-2 hover:text-foreground" href="https://www.radix-ui.com/themes/docs/theme/color" target="_blank" rel="noreferrer">查看可用颜色</a></>}
+            >
+              <Input
+                value={form.tags ?? ""}
+                maxLength={512}
+                onChange={(e) => set("tags", e.target.value)}
+                placeholder="二网精品; 1Gbps<green>"
+              />
             </Field>
             <Field label="备注" hint="仅管理员可见">
               <Input value={form.remark ?? ""} onChange={(e) => set("remark", e.target.value)} placeholder="商家、用途" />
             </Field>
-          </div>
-          {node.traffic_incomplete && <p role="status" className="text-sm text-muted-foreground">本期流量历史不完整，当前仅包含已记录的用量。请同时校正本期上下行以确认完整计数。</p>}
-          <details className="admin-disclosure text-sm">
-            <summary className="font-medium"><ChevronRight aria-hidden="true" className="disclosure-arrow size-4" />流量校正</summary>
-            <div className="border-t p-3">
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                按 GB 填入需要校正的值，未修改的计数器继续正常累计。
-              </p>
-              <label className="mt-3 flex items-center gap-3 text-sm"><Switch checked={calibrate} onCheckedChange={setCalibrate} />确认本期上下行是完整用量</label>
-              <div className="mt-3 grid gap-4 sm:grid-cols-2">
-                {TRAFFIC_FIELDS.map(([key, label]) => (
-                  <Field key={key} label={`${label} (GB)`}>
-                    <Input
-                      type="number"
-                      step="0.001"
-                      value={traffic[key]}
-                      onChange={(e) => setTraffic((t) => ({ ...t, [key]: e.target.value }))}
-                    />
-                  </Field>
-                ))}
-              </div>
+          </section>
+          <section className="node-editor-section space-y-4">
+            <h3>流量统计</h3>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="商家流量单位" hint="切换单位时，按当前填写的额度数重新计算字节上限。">
+                <Select value={String(base)} onValueChange={(v) => changeBase(Number(v))}>
+                  <SelectTrigger aria-label="商家流量单位" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="1024">1 GB = 1024 MB</SelectItem><SelectItem value="1000">1 GB = 1000 MB</SelectItem></SelectContent>
+                </Select>
+              </Field>
+              <Field label="每月流量额度 (GB)" hint="留空或 0 不限">
+                <Input type="number" value={limitGb} onChange={(e) => setLimitGb(e.target.value)} placeholder="1024" />
+              </Field>
+              <Field label="流量计算方式">
+                <Select value={form.traffic_mode} onValueChange={(v) => set("traffic_mode", v)}>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(TRAFFIC_MODES).map(([k, v]) => (
+                      <SelectItem key={k} value={k}>{v}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
             </div>
-          </details>
-          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
-            <span>
-              <span className="block font-medium">公开显示</span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">关闭后只在管理后台可见</span>
-            </span>
-            <Switch checked={form.public} onCheckedChange={(v) => set("public", v)} />
-          </label>
-          <Field label="维护期间暂停通知" hint="到时自动恢复；只暂停这台节点的异常与流量通知。">
-            <Select value={(form.muted_until || 0) > Date.now()/1000 ? String(form.muted_until) : "0"} onValueChange={(value) => set("muted_until", Number(value))}>
-              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="0">正常接收</SelectItem>
-                {(form.muted_until || 0)>Date.now()/1000 && <SelectItem value={String(form.muted_until)}>暂停至 {new Date(form.muted_until!*1000).toLocaleString("zh-CN")}</SelectItem>}
-                {[1,4,24].map(hours => <SelectItem key={hours} value={String(Math.floor(Date.now()/1000)+hours*3600)}>暂停 {hours} 小时</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </Field>
-          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
-            <span>
-              <span className="block font-medium">异常通知</span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">接收离线、磁盘和 TCP 探测异常及恢复通知</span>
-            </span>
-            <Switch checked={!!form.notify} onCheckedChange={(v) => set("notify", v)} />
-          </label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="商家时区" hint="用于流量重置、到期提醒和剩余价值。留空使用 Hub 本地时区。">
+                <Input aria-label="商家时区" maxLength={96} placeholder="例如 Asia/Shanghai" value={form.traffic_timezone ?? ""} onChange={e => set("traffic_timezone", e.target.value)} />
+              </Field>
+              <Field label="流量重置时刻">
+                <Input aria-label="流量重置时刻" type="time" step="1" value={form.traffic_reset_time ?? "00:00:00"} onChange={e => set("traffic_reset_time", e.target.value)} />
+              </Field>
+              <Field label="每月重置日" hint="1–31。更改后按每日记录汇总；历史不足会标注，累计流量不变">
+                <Input type="number" min={1} max={31} value={form.traffic_reset_day} onChange={(e) => set("traffic_reset_day", Number(e.target.value))} />
+              </Field>
+            </div>
+            {node.traffic_incomplete && <p role="status" className="text-sm text-muted-foreground">本期流量历史不完整，当前仅包含已记录的用量。请同时校正本期上下行以确认完整计数。</p>}
+            <details className="admin-disclosure text-sm">
+              <summary className="font-medium"><ChevronRight aria-hidden="true" className="disclosure-arrow size-4" />流量校正</summary>
+              <div className="border-t p-3">
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  按 GB 填入需要校正的值，未修改的计数器继续正常累计。
+                </p>
+                <label className="mt-3 flex items-center gap-3 text-sm"><Switch checked={calibrate} onCheckedChange={setCalibrate} />确认本期上下行是完整用量</label>
+                <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                  {TRAFFIC_FIELDS.map(([key, label]) => (
+                    <Field key={key} label={`${label} (GB)`}>
+                      <Input
+                        type="number"
+                        step="0.001"
+                        value={traffic[key]}
+                        onChange={(e) => setTraffic((t) => ({ ...t, [key]: e.target.value }))}
+                      />
+                    </Field>
+                  ))}
+                </div>
+              </div>
+            </details>
+          </section>
+          <section className="node-editor-section space-y-4">
+            <h3>显示与通知</h3>
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
+              <span>
+                <span className="block font-medium">公开显示</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">关闭后只在管理后台可见</span>
+              </span>
+              <Switch checked={form.public} onCheckedChange={(v) => set("public", v)} />
+            </label>
+            <Field label="维护期间暂停通知" hint="到时自动恢复；只暂停这台节点的异常与流量通知。">
+              <Select value={(form.muted_until || 0) > Date.now()/1000 ? String(form.muted_until) : "0"} onValueChange={(value) => set("muted_until", Number(value))}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">正常接收</SelectItem>
+                  {(form.muted_until || 0)>Date.now()/1000 && <SelectItem value={String(form.muted_until)}>暂停至 {new Date(form.muted_until!*1000).toLocaleString("zh-CN")}</SelectItem>}
+                  {[1,4,24].map(hours => <SelectItem key={hours} value={String(Math.floor(Date.now()/1000)+hours*3600)}>暂停 {hours} 小时</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </Field>
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
+              <span>
+                <span className="block font-medium">异常通知</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">接收离线、磁盘和 TCP 探测异常及恢复通知</span>
+              </span>
+              <Switch checked={!!form.notify} onCheckedChange={(v) => set("notify", v)} />
+            </label>
+          </section>
         </div>
-        <DialogFooter className="border-t pt-4">
-          <Button variant="ghost" onClick={close}>取消</Button>
+        <DialogFooter className="node-editor-footer">
+          <Button variant="outline" onClick={close}>取消</Button>
           <Button onClick={save} disabled={saving}>保存</Button>
         </DialogFooter>
       </DialogContent>
@@ -790,7 +808,7 @@ function Nodes({ nodes, refresh, site, canProvision }: { nodes: Node[]; refresh:
 
   return (
     <div className="nodes-page @container/nodes min-w-0 space-y-3">
-      <header className="node-glass node-toolbar">
+      <header className="admin-material node-toolbar">
         <div className="node-toolbar-title min-w-0">
           <h1>节点管理</h1>
         </div>
@@ -2561,19 +2579,19 @@ export function Admin({
 
   return (
     <div className="flex flex-col gap-5 lg:flex-row lg:gap-6">
-      <nav aria-label="后台导航" className="admin-nav grid grid-cols-4 gap-1 rounded-xl border p-1.5 min-[800px]:grid-cols-8 lg:sticky lg:top-[5.5rem] lg:flex lg:max-h-[calc(100dvh-6.5rem)] lg:w-40 lg:shrink-0 lg:flex-col lg:self-start lg:overflow-y-auto lg:p-2 xl:w-44">
+      <nav aria-label="后台导航" className="admin-material grid grid-cols-4 gap-1 rounded-2xl border p-1.5 min-[800px]:grid-cols-8 lg:sticky lg:top-[5.5rem] lg:flex lg:max-h-[calc(100dvh-6.5rem)] lg:w-40 lg:shrink-0 lg:flex-col lg:self-start lg:overflow-y-auto lg:p-2 xl:w-44">
         {ADMIN_SECTIONS.map(({ path: to, label, icon: Icon }) => {
           const active = path === to
           return (
             <Button key={to} asChild variant="choice" size="sm"
-              className="min-h-11 min-w-0 rounded-lg px-1 text-xs has-[>svg]:px-1 min-[460px]:text-sm lg:min-h-10 lg:justify-start lg:gap-2.5 lg:px-3 lg:has-[>svg]:px-3">
+              className="h-auto min-h-11 min-w-0 flex-col gap-1 rounded-xl px-1 py-2 text-xs whitespace-normal has-[>svg]:px-1 lg:min-h-10 lg:flex-row lg:justify-start lg:gap-2.5 lg:px-3 lg:has-[>svg]:px-3">
               <a href={to} aria-current={active ? "page" : undefined} onClick={(e) => {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
                 e.preventDefault()
                 if (!active) go(to)
               }}>
-                <Icon aria-hidden="true" className="hidden size-4 shrink-0 min-[460px]:block min-[800px]:hidden lg:block" />
-                {label}
+                <Icon aria-hidden="true" className="size-4 shrink-0" />
+                <span className="min-w-0 text-center wrap-anywhere lg:text-start">{label}</span>
               </a>
             </Button>
           )

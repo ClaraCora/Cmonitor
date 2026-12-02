@@ -2,8 +2,7 @@
 .va-panel, .va-table {
   border: 1px solid var(--admin-divider);
   border-radius: var(--radius-xl);
-  background: var(--admin-glass);
-  backdrop-filter: blur(12px);
+  background: var(--admin-surface);
   color: var(--card-foreground);
 }
 .va-panel {
