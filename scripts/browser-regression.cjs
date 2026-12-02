@@ -20,6 +20,7 @@ const visitor = {
 const pingTask = { id: 1, name: 'IPv6 出口', target: '[2001:0db8:0000:0000:1234:5678:abcd:ef01]:443', interval: 60, nodes: [1] }
 if (mode === 'admin') {
   Object.assign(nodes[0], {ipv4: nodes[0].ip, ipv6: '2001:0db8:0000:0000:1234:5678:abcd:ef01'})
+  Object.assign(nodes[0], {country: 'GB', country_detected: 'GB', country_override: ''})
   Object.assign(nodes[1], {name: 'Singapore-Production-Monitoring-Node-Long-Name', terminal_reason: 'plaintext', offline_only: true, price: 1188, currency: 'CNY', billing_cycle: 'yearly'})
   Object.assign(nodes[2], {terminal_enabled: false})
 }
@@ -68,6 +69,13 @@ async function main() {
       if (backupFail && pathname === '/api/db') return fail('模拟备份状态加载失败')
       if (req.method() !== 'GET') {
         writes.push({ pathname, method:req.method(), body:req.postData() })
+        if (pathname === `/api/nodes/${nodes[0].id}` && req.method() === 'PUT') {
+          const {country_override} = JSON.parse(req.postData())
+          if (typeof country_override === 'string') {
+            nodes[0].country_override = country_override
+            nodes[0].country = country_override || nodes[0].country_detected
+          }
+        }
         if (pathname === '/api/settings' && req.method() === 'PUT') {
           const patch=JSON.parse(req.postData())
           if (typeof patch.preset_tag==='string') patch.preset_tag=[...new Set(patch.preset_tag.split(/[;；\r\n]/).map(tag=>tag.trim()).filter(Boolean))].join(';')
@@ -264,6 +272,9 @@ async function main() {
       await page.keyboard.press('Enter')
       const dialog=page.getByRole('dialog')
       await dialog.getByLabel('流量计算方式',{exact:true}).waitFor()
+      const region = dialog.getByLabel('所属地区', {exact:true})
+      assert.equal(await region.inputValue(), '', 'legacy geolocation stays automatic by default')
+      assert.match(await region.locator('option:checked').textContent(), /自动识别.*英国/)
       await dialog.getByLabel('名称',{exact:true}).fill('未保存修改')
       const labelCounts=await dialog.locator('input').evaluateAll(inputs=>inputs.map(el=>el.labels.length || (el.getAttribute('aria-label') ? 1 : 0)))
       assert(labelCounts.every(Boolean),'every input has an accessible name')
@@ -278,13 +289,25 @@ async function main() {
       assert.equal(saves.length,1)
       assert.equal(writes.filter(w=>w.pathname.endsWith('/traffic')).length,0,'one atomic save request')
       assert('traffic_correction' in JSON.parse(saves[0].body))
+      assert(!('country_override' in JSON.parse(saves[0].body)), 'a name-only edit leaves geolocation alone')
       await page.screenshot({animations:"disabled",path:path.join(output,'admin-desktop.png')})
       await page.setViewportSize({width:390,height:844})
       await page.clock.fastForward(5000)
       await page.getByRole('button',{name:'编辑',exact:true}).first().tap()
       await page.getByLabel('名称',{exact:true}).waitFor()
+      await region.selectOption({label:'香港（HK）'})
       await page.screenshot({animations:"disabled",path:path.join(output,'editor-mobile.png')})
-      await page.keyboard.press('Escape')
+      await dialog.getByRole('button',{name:'保存',exact:true}).tap()
+      await dialog.waitFor({state:'hidden'})
+      assert.equal(JSON.parse(writes.filter(w=>w.pathname===`/api/nodes/${nodes[0].id}`).at(-1).body).country_override,'HK')
+      await page.locator('.node-country').filter({hasText:'HK', visible:true}).waitFor()
+      await page.getByRole('button',{name:'编辑',exact:true}).first().tap()
+      assert.equal(await region.inputValue(), 'HK')
+      await region.selectOption('')
+      await dialog.getByRole('button',{name:'保存',exact:true}).tap()
+      await dialog.waitFor({state:'hidden'})
+      assert.equal(JSON.parse(writes.filter(w=>w.pathname===`/api/nodes/${nodes[0].id}`).at(-1).body).country_override,'')
+      await page.locator('.node-country').filter({hasText:'GB', visible:true}).waitFor()
       await firstActions.getByRole('button',{name:'下移',exact:true}).tap()
       assert(writes.some(w=>w.pathname==='/api/nodes/order'),'mobile sorting uses explicit controls')
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)

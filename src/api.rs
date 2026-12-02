@@ -31,6 +31,8 @@ static VISITOR_GEO: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, (std::time::Instant, Value)>>,
 > = std::sync::OnceLock::new();
 const VISITOR_GEO_TTL: std::time::Duration = std::time::Duration::from_secs(6 * 3_600);
+// Keep validation and the editor's options in sync. ISO 3166-1 alpha-2 plus XK.
+const NODE_REGION_CODES: &str = include_str!("../web-admin/src/lib/region-codes.txt");
 
 /// Present only on requests carrying a valid session. Handlers taking it cannot
 /// be reached unauthenticated, so the check cannot be omitted.
@@ -139,10 +141,8 @@ fn node_view(
     let mut view = json!({
         "id": node.id,
         "name": node.name,
-        // A country rather than an address: it indicates which region a node sits
-        // in, which is what a status page conveys, without locating it. The
-        // address it was derived from remains behind the panel.
-        "country": node.country,
+        // Themes use this field for the flag, region filter and map.
+        "country": if node.country_override.is_empty() { &node.country } else { &node.country_override },
         "sort": node.sort,
         "public": node.public,
         "online": current.is_some_and(|a|a.report_state()=="fresh"),
@@ -207,6 +207,8 @@ fn node_view(
         None => Value::Null,
     };
     if full {
+        view["country_override"] = json!(node.country_override);
+        view["country_detected"] = json!(node.country);
         view["hostname"] = json!(node.hostname);
         view["ip"] = json!(node.ip);
         view["ipv4"] = json!(node.ipv4);
@@ -1140,6 +1142,14 @@ pub async fn update_node(
     if let Some(website) = &mut node.website {
         if let Some(message) = normalize_website(website) {
             return bad(message);
+        }
+    }
+    if let Some(region) = &mut node.country_override {
+        *region = region.trim().to_ascii_uppercase();
+        if !region.is_empty()
+            && (region.len() != 2 || !NODE_REGION_CODES.split_ascii_whitespace().any(|code| code == region))
+        {
+            return bad("请选择有效的所属地区");
         }
     }
     if let Some(message) = crate::db::billing::validate(
@@ -2923,6 +2933,46 @@ mod tests {
         assert_eq!(admin[0]["ip"], "198.51.100.9");
         assert_eq!(admin[0]["remark"], "secret note");
         assert_eq!(admin[0]["website"], "https://provider.example/");
+    }
+
+    #[tokio::test]
+    async fn a_manual_region_survives_new_ip_lookups_and_can_be_cleared() {
+        let app = std::sync::Arc::new(app());
+        let id = node(&app, "region", true);
+        let patch = |value: Value| {
+            update_node(
+                Admin,
+                State(app.clone()),
+                Path(id),
+                Ok(Json(serde_json::from_value::<NodePatch>(value).unwrap())),
+            )
+        };
+        let read = |audience| {
+            let data: Value = serde_json::from_str(&live_snapshot(&app, audience).unwrap()).unwrap();
+            data["nodes"][0].clone()
+        };
+        app.db.save_facts(id, &json!({}), "198.51.100.9").unwrap();
+        app.db.set_country(id, "GB", "198.51.100.9").unwrap();
+        assert_eq!(read(Audience::Public)["country"], "GB");
+        assert_eq!(patch(json!({"country_override":" hk "})).await.status(), StatusCode::OK);
+        let public = read(Audience::Public);
+        assert_eq!(public["country"], "HK");
+        assert!(!public.as_object().unwrap().contains_key("country_override"));
+        assert!(!public.as_object().unwrap().contains_key("country_detected"));
+        let editor = read(Audience::Inventory);
+        assert_eq!(editor["country_override"], "HK");
+        assert_eq!(editor["country_detected"], "GB");
+
+        app.db.save_facts(id, &json!({}), "203.0.113.7").unwrap();
+        app.db.set_country(id, "JP", "203.0.113.7").unwrap();
+        assert_eq!(patch(json!({"name":"renamed"})).await.status(), StatusCode::OK);
+        assert_eq!(patch(json!({"country_override":"ZZ"})).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(read(Audience::Public)["country"], "HK");
+        assert_eq!(read(Audience::Inventory)["country_detected"], "JP");
+
+        assert_eq!(patch(json!({"country_override":""})).await.status(), StatusCode::OK);
+        assert_eq!(read(Audience::Inventory)["country_override"], "");
+        assert_eq!(read(Audience::Public)["country"], "JP");
     }
 
     #[tokio::test]

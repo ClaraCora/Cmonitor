@@ -12,6 +12,7 @@ import { NativeSelect, Select, SelectContent, SelectItem, SelectTrigger, SelectV
 import { Switch } from "@/components/ui/switch"
 import { api, changes, needsInventory, provisioningSite, trafficCorrection, upload, type Node, type PingTask, type VisitorRow } from "@/lib/api"
 import { bytes, CYCLES } from "@/lib/format"
+import regionCodes from "@/lib/region-codes.txt?raw"
 import { AgentRollout } from "./AgentRollout"
 import { NodeInventory } from "./NodeInventory"
 import { OfflineUpgradeButton } from "./OfflineUpgradeButton"
@@ -30,6 +31,11 @@ const TRAFFIC_MODES: Record<string, string> = {
   up: "仅上行",
   down: "仅下行",
 }
+const regionNames = new Intl.DisplayNames("zh-CN", { type: "region", style: "short" })
+const nodeRegions = regionCodes.trim().split(/\s+/).map(code => ({
+  code,
+  label: regionNames.of(code) || code,
+})).sort((a, b) => a.label.localeCompare(b.label, "zh-CN"))
 
 function copy(text: string) {
   if (!navigator.clipboard) {
@@ -226,10 +232,11 @@ function NodeForm({ node, onClose, onSaved }: {
     if (!form.name.trim()) return toast.error("请填写节点名称")
     // Older snapshots omit merchant settings; compare their effective defaults so a
     // name-only edit neither recalculates traffic nor prompts for a billing change.
-    const baseline = { ...node, traffic_timezone: node.traffic_timezone ?? "",
+    const baseline = { ...node, country_override: node.country_override ?? "", traffic_timezone: node.traffic_timezone ?? "",
       traffic_reset_time: node.traffic_reset_time ?? "00:00:00", traffic_base: node.traffic_base ?? 1024 }
     const patch = changes(baseline, {
       name: form.name.trim(),
+      country_override: form.country_override ?? "",
       website: (form.website ?? "").trim(),
       public: form.public,
       remark: form.remark,
@@ -272,6 +279,12 @@ function NodeForm({ node, onClose, onSaved }: {
         <div className="space-y-5">
           <Field label="名称">
             <Input value={form.name} onChange={(e) => set("name", e.target.value)} />
+          </Field>
+          <Field label="所属地区" hint="用于节点展示、地图和地区筛选。自动识别按节点连接 Hub 的 IP 查询。">
+            <NativeSelect value={form.country_override ?? ""} onChange={(e) => set("country_override", e.target.value)}>
+              <option value="">自动识别{node.country_detected ? `（${nodeRegions.find(({ code }) => code === node.country_detected)?.label ?? node.country_detected}）` : ""}</option>
+              {nodeRegions.map(({ code, label }) => <option key={code} value={code}>{label}（{code}）</option>)}
+            </NativeSelect>
           </Field>
           <Field label="官网地址" hint="填写完整的 HTTP 或 HTTPS 地址；登录后在展示页的 VPS 名称后显示官网按钮，留空不显示。">
             <Input

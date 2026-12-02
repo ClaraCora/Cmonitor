@@ -93,7 +93,10 @@ fn snapshot(app: &App, today: NaiveDate, admin: bool) -> Result<Option<Bytes>> {
     // A cache hit checks only current public membership. This also catches a
     // rename or region change and never serves a recently hidden node's old figures.
     let members = conn
-        .prepare_cached("SELECT id,country,created_at,name FROM node WHERE public=1 ORDER BY id")?
+        .prepare_cached(
+            "SELECT id,COALESCE(NULLIF(country_override,''),country),created_at,name
+             FROM node WHERE public=1 ORDER BY id",
+        )?
         .query_map([], |row| {
             Ok(Member {
                 id: row.get(0)?,
@@ -309,6 +312,12 @@ mod tests {
         let changed = read(&app, "2026-11-23");
         assert!(changed["regions"].get("JP").is_none());
         assert_eq!(changed["regions"]["CN"][6]["tx"], 40);
+        app.db.conn().execute("UPDATE node SET country_override='HK' WHERE id=?1", [a]).unwrap();
+        let changed = read(&app, "2026-11-23");
+        assert!(changed["regions"].get("CN").is_none());
+        assert_eq!(changed["regions"]["HK"][6], changed["all"][6]);
+        app.db.conn().execute("UPDATE node SET country_override='' WHERE id=?1", [a]).unwrap();
+        assert_eq!(read(&app, "2026-11-23")["regions"]["CN"][6]["tx"], 40);
         app.db.conn().execute("UPDATE node SET public=0 WHERE id=?1", [a]).unwrap();
         let hidden = read(&app, "2026-11-23");
         assert_eq!(hidden["regions"], json!({}));

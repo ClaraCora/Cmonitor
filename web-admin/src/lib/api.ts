@@ -61,8 +61,12 @@ export type Node = {
   month_start: string
   /** Panel only. */
   hostname?: string
-  /** ISO 3166-1 alpha-2, derived from the address the agent connects from. */
+  /** Effective display region, using the IP lookup when no override is set. */
   country: string
+  /** Panel only. Empty selects automatic geolocation. */
+  country_override?: string
+  /** Panel only. Latest automatic IP geolocation result. */
+  country_detected?: string
   ip?: string
   ipv4?: string
   ipv6?: string

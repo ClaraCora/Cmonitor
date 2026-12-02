@@ -164,6 +164,8 @@ CREATE TABLE IF NOT EXISTS node (
   -- lookup answers, and empty is what a node whose country nobody could tell
   -- stays: the public page just leaves the badge off.
   country TEXT NOT NULL DEFAULT '',
+  -- A manual display/grouping choice independent of IP geolocation.
+  country_override TEXT NOT NULL DEFAULT '',
   -- Survives the disconnection it describes, unlike the in-memory live entry:
   -- an offline node's page is exactly where "since when" is worth reading.
   last_seen INTEGER NOT NULL DEFAULT 0,
@@ -325,7 +327,7 @@ const EXTRA_TABLES: [&str; 12] = [
 /// Schema revision this build expects, stamped into `PRAGMA user_version`.
 /// Increment it and add a `migrate_to_N` when the schema changes under a
 /// database already in service.
-pub(crate) const SCHEMA_VERSION: i64 = 13;
+pub(crate) const SCHEMA_VERSION: i64 = 14;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -490,6 +492,9 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
         add_column(conn, "node", "traffic_reset_time TEXT NOT NULL DEFAULT '00:00:00'")?;
         add_column(conn, "node", "traffic_base INTEGER NOT NULL DEFAULT 1024")?;
     }
+    if from < 14 {
+        add_column(conn, "node", "country_override TEXT NOT NULL DEFAULT ''")?;
+    }
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(())
 }
@@ -582,10 +587,12 @@ pub struct Node {
     pub ipv4: String,
     #[serde(default)]
     pub ipv6: String,
-    /// ISO 3166-1 alpha-2 for `ip`, uppercase, or empty when unknown. Public: it
-    /// appears on the status page beside the node's name.
+    /// Region inferred from `ip`, uppercase or empty when unknown.
     #[serde(default)]
     pub country: String,
+    /// Operator-selected region. An empty value uses the IP lookup.
+    #[serde(default)]
+    pub country_override: String,
     /// Unix seconds of the node's last report, written once a minute alongside
     /// the metric row. Zero for a node that has never reported.
     #[serde(default)]
@@ -622,6 +629,7 @@ pub struct NodePatch {
     pub remark: Option<String>,
     pub tags: Option<String>,
     pub website: Option<String>,
+    pub country_override: Option<String>,
     pub permanent: Option<bool>,
     pub muted_until: Option<i64>,
     pub traffic_correction: Option<TrafficPatch>,
@@ -989,7 +997,7 @@ impl Db {
                              notify=COALESCE(?15,notify), website=COALESCE(?16,website),
                              permanent=COALESCE(?17,permanent), muted_until=COALESCE(?18,muted_until),
                              traffic_timezone=COALESCE(?19,traffic_timezone), traffic_reset_time=COALESCE(?20,traffic_reset_time),
-                             traffic_base=COALESCE(?21,traffic_base)
+                             traffic_base=COALESCE(?21,traffic_base), country_override=COALESCE(?22,country_override)
              WHERE id=?1",
             params![
                 id,
@@ -1009,7 +1017,7 @@ impl Db {
                 n.notify,
                 n.website,
                 n.permanent,
-                n.muted_until, n.traffic_timezone, n.traffic_reset_time, n.traffic_base
+                n.muted_until, n.traffic_timezone, n.traffic_reset_time, n.traffic_base, n.country_override
             ],
         )?;
         if found > 0 {
@@ -2307,6 +2315,7 @@ fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
         ipv4: s("ipv4"),
         ipv6: s("ipv6"),
         country: s("country"),
+        country_override: s("country_override"),
         last_seen: n("last_seen"),
         notify: n("notify") != 0,
         down_since: n("down_since"),
@@ -2524,6 +2533,21 @@ mod tests {
             (n.traffic_base, n.traffic_reset_time.as_str(), n.traffic_timezone.as_str()),
             (1024, "00:00:00", "")
         );
+    }
+
+    #[test]
+    fn v13_migration_keeps_automatic_geolocation() {
+        let db = db();
+        let id = node(&db, 1);
+        db.save_facts(id, &serde_json::json!({}), "198.51.100.9").unwrap();
+        db.set_country(id, "GB", "198.51.100.9").unwrap();
+        let conn = db.conn();
+        conn.execute_batch("ALTER TABLE node DROP COLUMN country_override; PRAGMA user_version=13;").unwrap();
+        migrate(&conn, 13).unwrap();
+        drop(conn);
+        let n = db.node(id).unwrap().unwrap();
+        assert_eq!(n.country, "GB");
+        assert!(n.country_override.is_empty());
     }
 
     #[test]
