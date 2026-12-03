@@ -1,6 +1,7 @@
 import * as React from "react"
 import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
+import { Glass } from "glisse"
 
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -61,9 +62,10 @@ function DialogContent({
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
+        asChild
         data-slot="dialog-content"
         className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-xl border border-(--admin-divider) bg-popover p-4 text-popover-foreground shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg sm:p-6",
+          "admin-dialog-glass fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-xl border border-(--admin-divider) p-4 text-popover-foreground duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg sm:p-6",
           "max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain transition-none",
           className
         )}
@@ -87,14 +89,16 @@ function DialogContent({
         }}
         {...props}
       >
-        {children}
-        {showCloseButton && (
-          <DialogPrimitive.Close asChild>
-            <Button variant="ghost" size="icon-lg" className="absolute top-2 right-2" aria-label="关闭弹窗">
-              <XIcon aria-hidden="true" />
-            </Button>
-          </DialogPrimitive.Close>
-        )}
+        <Glass variant="regular" data-glisse-refraction="off">
+          {children}
+          {showCloseButton && (
+            <DialogPrimitive.Close asChild>
+              <Button variant="ghost" size="icon-lg" className="absolute top-2 right-2" aria-label="关闭弹窗">
+                <XIcon aria-hidden="true" />
+              </Button>
+            </DialogPrimitive.Close>
+          )}
+        </Glass>
       </DialogPrimitive.Content>
     </DialogPortal>
   )

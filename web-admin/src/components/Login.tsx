@@ -1,7 +1,7 @@
 import { useState } from "react"
+import { Glass } from "glisse"
 
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { api } from "@/lib/api"
@@ -46,7 +46,7 @@ export function Login({ github, passwordEnabled, onDone }: { github: boolean; pa
 
   return (
     <main className="grid min-h-svh place-items-center p-4 sm:p-6">
-      <Card className="w-full max-w-sm gap-5 p-6">
+      <Glass variant="regular" className="admin-login-glass flex w-full max-w-sm flex-col gap-5 rounded-xl border p-6">
         <div className="flex items-center gap-3">
           <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={36} height={36} className="size-9 shrink-0 rounded-lg" />
           <h1 className="text-xl font-semibold tracking-tight">登录后台</h1>
@@ -85,7 +85,7 @@ export function Login({ github, passwordEnabled, onDone }: { github: boolean; pa
           </Button>
         </form>}
         {!passwordEnabled && <p className="text-sm text-muted-foreground">应急密码登录已关闭。{github ? "请使用 GitHub 登录。" : "请由服务器管理员恢复登录配置。"}</p>}
-      </Card>
+      </Glass>
     </main>
   )
 }

@@ -1,12 +1,14 @@
 import { readPreference, savePreference } from "@/lib/storage"
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ExternalLink, LogOut, Moon, Sun } from "lucide-react"
+import { Button as GlassButton } from "glisse"
 import { toast, Toaster } from "sonner"
 
 const Admin = lazy(() => import("@/components/Admin").then(m => ({ default: m.Admin })))
 import { Login } from "@/components/Login"
 import { RestoreStatus } from "@/components/RestoreStatus"
 import { Button } from "@/components/ui/button"
+import { GlassSurface } from "@/components/ui/glass"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, ApiError, needsInventory, provisioningSite, useNodes } from "@/lib/api"
 
@@ -52,15 +54,15 @@ function useTheme() {
   })
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark)
+    document.documentElement.dataset.theme = dark ? "dark" : "light"
     savePreference("theme", dark ? "dark" : "light")
   }, [dark])
   return [dark, () => setDark((d) => !d)] as const
 }
 
-function AdminApp() {
+function AdminApp({ dark, toggleTheme }: { dark: boolean; toggleTheme: () => void }) {
   const [path, go] = usePath()
   const [signingOut, setSigningOut] = useState(false)
-  const [dark, toggleTheme] = useTheme()
   const [me, setMe] = useState<Me | null>(null)
   const [meError, setMeError] = useState("")
   const meRequest = useRef(0)
@@ -157,6 +159,7 @@ function AdminApp() {
     <div className="min-h-svh">
       <a href="#admin-content" className="admin-skip-link">跳转到后台内容</a>
       <header className="admin-material sticky top-0 z-10 border-b">
+        <GlassSurface />
         <div className="mx-auto flex min-h-16 max-w-[1600px] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 sm:gap-x-4 sm:px-6">
           <div className="flex min-w-0 flex-[1_1_7rem] items-center gap-2 sm:gap-4">
             <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={32} height={32} className="size-8 shrink-0 rounded-lg" />
@@ -179,12 +182,10 @@ function AdminApp() {
             <Button variant="ghost" size="sm" className="size-11 sm:w-auto" asChild>
               <a href="/" aria-label="状态面板" title="状态面板"><ExternalLink aria-hidden="true" /><span className="hidden sm:inline">状态面板</span></a>
             </Button>
-            <Button variant="ghost" size="icon-lg" className="size-11" onClick={toggleTheme} title="切换主题" aria-label="切换主题" aria-pressed={dark}>
-              {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-            </Button>
-            <Button variant="ghost" size="icon-lg" className="size-11" onClick={signOut} disabled={signingOut} title="退出登录" aria-label="退出登录">
-              <LogOut aria-hidden="true" />
-            </Button>
+            <GlassButton size="lg" className="admin-glass-icon" onClick={toggleTheme} title="切换主题" aria-label="切换主题" aria-pressed={dark}
+              icon={dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />} />
+            <GlassButton size="lg" className="admin-glass-icon" onClick={signOut} disabled={signingOut} title="退出登录" aria-label="退出登录"
+              icon={<LogOut aria-hidden="true" />} />
           </div>
         </div>
       </header>
@@ -213,5 +214,11 @@ function AdminApp() {
 }
 
 export default function App() {
-  return <><RestoreStatus /><AdminApp /></>
+  const [dark, toggleTheme] = useTheme()
+  return <>
+    <img data-glisse-backdrop="" className="admin-wallpaper" alt="" draggable={false}
+      src={`${import.meta.env.BASE_URL}wallpaper-${dark ? "night" : "day"}.svg`} />
+    <RestoreStatus />
+    <AdminApp dark={dark} toggleTheme={toggleTheme} />
+  </>
 }

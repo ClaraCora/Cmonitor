@@ -15,6 +15,7 @@ import { bytes, CYCLES } from "@/lib/format"
 import regionCodes from "@/lib/region-codes.txt?raw"
 import { AgentRollout } from "./AgentRollout"
 import { NodeInventory } from "./NodeInventory"
+import { GlassSurface } from "@/components/ui/glass"
 import { OfflineUpgradeButton } from "./OfflineUpgradeButton"
 import { trackRestore, useRestoreOperation } from "@/lib/restore"
 
@@ -809,6 +810,7 @@ function Nodes({ nodes, refresh, site, canProvision }: { nodes: Node[]; refresh:
   return (
     <div className="nodes-page @container/nodes min-w-0 space-y-3">
       <header className="admin-material node-toolbar">
+        <GlassSurface />
         <div className="node-toolbar-title min-w-0">
           <h1>节点管理</h1>
         </div>
@@ -2580,6 +2582,7 @@ export function Admin({
   return (
     <div className="flex flex-col gap-5 lg:flex-row lg:gap-6">
       <nav aria-label="后台导航" className="admin-material grid grid-cols-4 gap-1 rounded-2xl border p-1.5 min-[800px]:grid-cols-8 lg:sticky lg:top-[5.5rem] lg:flex lg:max-h-[calc(100dvh-6.5rem)] lg:w-40 lg:shrink-0 lg:flex-col lg:self-start lg:overflow-y-auto lg:p-2 xl:w-44">
+        <GlassSurface />
         {ADMIN_SECTIONS.map(({ path: to, label, icon: Icon }) => {
           const active = path === to
           return (
