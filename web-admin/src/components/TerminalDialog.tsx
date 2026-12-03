@@ -173,7 +173,7 @@ function LiveTerminalDialog({ node, onClose }: { node: Node; onClose: () => void
           <div ref={setContainer} className="h-full min-h-0 w-full" />
         </div>
         <DialogFooter className="pt-1">
-          <Button variant="ghost" onClick={onClose}>关闭</Button>
+          <Button variant="outline" onClick={onClose}>关闭</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -1,5 +1,6 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
+import { Button as GlassButton } from "glisse"
 import { Slot } from "radix-ui"
 
 import { cn } from "@/lib/utils"
@@ -9,13 +10,11 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "border-black/10 bg-(--control-primary) text-white not-disabled:hover:bg-(--control-primary-hover) dark:border-white/15",
+        default: "admin-button-primary",
         destructive:
           "border-(--control-danger) bg-(--control-danger) text-white not-disabled:hover:bg-(--control-danger-hover) focus-visible:ring-destructive/30",
-        outline:
-          "border-(--control-edge) bg-(--control-fill) text-foreground shadow-[inset_0_1px_0_var(--admin-highlight)] not-disabled:hover:bg-(--control-hover)",
-        secondary:
-          "bg-(--control-hover) text-foreground not-disabled:hover:border-(--control-edge)",
+        outline: "admin-button-neutral",
+        secondary: "admin-button-neutral",
         ghost:
           "text-muted-foreground not-disabled:hover:bg-(--control-hover) not-disabled:hover:text-foreground",
         choice: "admin-choice",
@@ -50,13 +49,31 @@ function Button({
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean
   }) {
-  const Comp = asChild ? Slot.Root : "button"
+  // Keep links, filter buttons and compact row actions on their native elements.
+  // Glisse handles standalone actions, including the buttons inside forms.
+  if (!asChild && (size === "default" || size === "sm" || size === "lg") &&
+      (variant === "default" || variant === "outline" || variant === "secondary" || variant === "destructive")) {
+    return (
+      <GlassButton
+        data-slot="button"
+        data-admin-size={size}
+        data-glisse-refraction="off"
+        className={cn("admin-glass-button", className)}
+        size={size === "sm" ? "md" : "lg"}
+        variant={variant === "default" || variant === "destructive" ? "filled" : "glass"}
+        destructive={variant === "destructive"}
+        type={type}
+        {...props}
+      />
+    )
+  }
 
+  const Comp = asChild ? Slot.Root : "button"
   return (
     <Comp
       data-slot="button"
       data-variant={variant}
-      data-size={size}
+      data-admin-size={size}
       className={cn(buttonVariants({ variant, size, className }))}
       type={asChild ? type : type ?? "button"}
       {...props}

@@ -20,8 +20,6 @@
   gap: .375rem;
 }
 
-.node-toolbar-actions button { border-radius: .75rem; }
-
 .node-list-tools {
   display: flex;
   align-items: center;
@@ -36,13 +34,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: .125rem;
-  padding: .1875rem;
-  border: 1px solid var(--node-line);
-  border-radius: 1rem;
-  background: var(--admin-surface-inset);
 }
 .node-status-filters button { gap: .4rem; border-radius: .75rem; }
-.node-status-filters button[aria-pressed="true"] { background: var(--admin-surface); }
 .node-status-filters .tnum { font-size: .75rem; }
 
 @container nodes (width >= 28rem) and (width < 49rem) {
@@ -301,7 +294,7 @@
   background: color-mix(in oklab, var(--admin-surface-inset) 87%, transparent);
   padding: .625rem var(--editor-gutter);
 }
-.node-editor-footer button { min-height: 2.75rem; padding-inline: 1.25rem; border-radius: .75rem; }
+.node-editor-footer button { min-height: 2.75rem; padding-inline: 1.25rem; }
 
 @media (width < 40rem) {
   .node-editor-footer button { flex: 1 1 auto; }

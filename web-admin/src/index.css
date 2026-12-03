@@ -125,7 +125,9 @@
 
 :root[data-theme] {
   --lg-fill: var(--control-primary);
+  --lg-destructive: var(--control-danger);
   --lg-foreground: var(--foreground);
+  --lg-ring: var(--ring);
   --lg-press-stretch: none;
 }
 
@@ -229,6 +231,43 @@
   --lg-rim-shine: .64;
 }
 
+.admin-glass-button.lg-button {
+  flex-shrink: 0;
+  font-weight: 500;
+  white-space: nowrap;
+  --lg-glass: var(--control-fill);
+  --lg-glass-active: color-mix(in oklab, var(--control-hover) 75%, var(--control-fill));
+  --lg-rim-shine: .55;
+}
+
+.admin-dialog-close.lg-button {
+  position: absolute;
+  inset-block-start: .5rem;
+  inset-inline-end: .5rem;
+}
+
+.admin-button-primary {
+  border-color: var(--control-edge);
+  border-radius: 999px;
+  background: var(--control-primary);
+  color: white;
+}
+
+.admin-button-neutral {
+  border-color: var(--control-edge);
+  border-radius: 999px;
+  background: var(--control-fill);
+  box-shadow: inset 0 1px 0 var(--admin-highlight);
+  color: var(--foreground);
+}
+
+@media (hover: hover) {
+  .admin-button-primary:not(:disabled):hover { background: var(--control-primary-hover); }
+  .admin-button-neutral:not(:disabled):hover {
+    background: color-mix(in oklab, var(--control-hover) 75%, var(--control-fill));
+  }
+}
+
 .admin-glass-icon.lg-button {
   min-inline-size: 2.75rem;
   min-block-size: 2.75rem;
@@ -239,6 +278,12 @@
   background-color: var(--admin-sheet);
   border-color: var(--admin-divider);
   box-shadow: inset 0 1px 0 var(--admin-highlight), 0 4px 14px var(--admin-shadow);
+}
+
+.admin-popup-glass.lg-glass {
+  --lg-glass: var(--admin-sheet);
+  --lg-blur: 12px;
+  --lg-rim-shine: .55;
 }
 
 .admin-load-state { background: var(--admin-surface); border-color: var(--admin-divider); }
@@ -376,17 +421,21 @@
 .admin-workspace { scroll-margin-top: 5rem; }
 .admin-workspace:focus { outline: none; }
 
+.admin-control-group {
+  max-width: 100%;
+  padding: .1875rem;
+  border: 1px solid var(--admin-divider);
+  border-radius: 1rem;
+  background: var(--admin-inset);
+  box-shadow: inset 0 1px 0 var(--admin-highlight);
+}
+
 .section-links {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: .125rem .25rem;
   width: fit-content;
-  max-width: 100%;
-  padding: .1875rem .25rem;
-  border: 1px solid var(--admin-divider);
-  border-radius: .75rem;
-  background: var(--admin-surface);
   color: var(--control-accent);
 }
 .section-links > svg { margin-inline: .375rem .125rem; }
@@ -395,7 +444,7 @@
   align-items: center;
   min-block-size: 2.5rem;
   padding-inline: .625rem;
-  border-radius: .5rem;
+  border-radius: .75rem;
   font-size: .8125rem;
   font-weight: 500;
   touch-action: manipulation;
@@ -418,10 +467,10 @@
 }
 
 @media (pointer: coarse) {
-  [data-slot="button"]:is([data-size="default"], [data-size="sm"], [data-size="lg"], [data-size="icon"], [data-size="icon-lg"]),
+  [data-slot="button"]:is([data-admin-size="default"], [data-admin-size="sm"], [data-admin-size="lg"], [data-admin-size="icon"], [data-admin-size="icon-lg"]),
   [data-slot="input"],
   [data-slot="select-trigger"], select.admin-field, [data-slot="select-item"] { min-block-size: 2.75rem; }
-  [data-slot="button"]:is([data-size="icon"], [data-size="icon-lg"]) { min-inline-size: 2.75rem; }
+  [data-slot="button"]:is([data-admin-size="icon"], [data-admin-size="icon-lg"]), .admin-dialog-close.lg-button { min-inline-size: 2.75rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -448,8 +497,8 @@
 
 .admin-choice:is([aria-pressed="true"], [aria-current="page"]) {
   border-color: var(--control-selection-edge);
-  background: var(--control-selection);
-  box-shadow: inset 0 1px 0 var(--admin-highlight);
+  background: color-mix(in oklab, var(--control-selection) 88%, var(--control-fill));
+  box-shadow: inset 0 1px 0 var(--admin-highlight), 0 1px 3px var(--admin-shadow);
   color: var(--control-accent);
   font-weight: 600;
 }

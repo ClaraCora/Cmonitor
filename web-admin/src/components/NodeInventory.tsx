@@ -181,7 +181,7 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
 
   return <Card className="node-inventory @container gap-0 overflow-hidden p-0">
     <div className="node-list-tools">
-      <div role="group" aria-label="按节点状态筛选" className="node-status-filters">
+      <div role="group" aria-label="按节点状态筛选" className="admin-control-group node-status-filters">
         {(Object.keys(statusLabels) as InventoryStatus[]).map(key => (
           <Button key={key} ref={key === "all" ? allFilter : undefined} size="sm" variant="choice" aria-pressed={status === key} onClick={() => chooseStatus(key)}>
             {statusLabels[key]} <span className="tnum">{counts[key]}</span>
@@ -201,7 +201,7 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
         {visible.map((node, index) => <li key={node.id} className="space-y-3 px-4 py-4">
           <NodeName node={node} />
           <NodeStatus node={node} />
-          {node.offline_only && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>仅离线升级</span><OfflineUpgradeButton node={node} className="node-offline-command" /></div>}
+          {node.offline_only && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>仅离线升级</span><OfflineUpgradeButton node={node} compact /></div>}
           <NodeAddresses node={node} copy={copy} />
           <dl className="node-mobile-metrics text-sm">
             <div><dt className="mb-1 text-xs text-muted-foreground">本期流量</dt><dd><NodeTraffic node={node} /></dd></div>
@@ -260,7 +260,7 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
                     }}><GripVertical aria-hidden="true" className="size-4" /></button>
                   <NodeName node={node} />
                 </div>
-                {node.offline_only && <div className="mt-1.5"><OfflineUpgradeButton node={node} className="node-offline-command" /></div>}
+                {node.offline_only && <div className="mt-1.5"><OfflineUpgradeButton node={node} compact /></div>}
               </TableCell>
               <TableCell><NodeAddresses node={node} copy={copy} /></TableCell>
               <TableCell><NodeStatus node={node} /></TableCell>

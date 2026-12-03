@@ -136,7 +136,7 @@ function ConfirmDialog({ title, description, confirmLabel, busy = false, canCanc
           <DialogDescription className="leading-relaxed">{description}</DialogDescription>
         </DialogHeader>
         <DialogFooter className="border-t pt-4">
-          <Button variant="ghost" onClick={onClose} disabled={!canClose}>取消</Button>
+          <Button variant="outline" onClick={onClose} disabled={!canClose}>取消</Button>
           <Button variant="destructive" onClick={onConfirm} disabled={busy}>{confirmLabel}</Button>
         </DialogFooter>
       </DialogContent>
@@ -194,7 +194,7 @@ function CreateNode({ onClose, onSaved }: {
               onChange={(e) => { setName(e.target.value); setError("") }} placeholder="例如香港节点" />
           </Field>
           <DialogFooter className="border-t pt-4">
-            <Button type="button" variant="ghost" onClick={close}>取消</Button>
+            <Button type="button" variant="outline" onClick={close}>取消</Button>
             <Button type="submit" disabled={saving}>{saving ? "正在添加…" : "添加节点"}</Button>
           </DialogFooter>
         </form>
@@ -522,7 +522,7 @@ function BillingForm({ node, onClose, onSaved }: {
         {history.length > 0 && <details className="admin-disclosure text-sm"><summary><ChevronRight aria-hidden="true" className="disclosure-arrow size-4" />最近续费记录</summary><ul className="tnum space-y-1 border-t p-3 text-xs text-muted-foreground">{history.map((item, index) => <li key={index}>{new Date(item.created_at * 1000).toLocaleString("zh-CN")} · {item.old_date} → {item.new_date}</li>)}</ul></details>}
         <DialogFooter className="border-t pt-4">
           <Button variant="secondary" onClick={renew} disabled={saving || dirty || !node.expires_at || ["once", "free"].includes(node.billing_cycle)}>确认已续费</Button>
-          <Button variant="ghost" onClick={close}>取消</Button>
+          <Button variant="outline" onClick={close}>取消</Button>
           <Button onClick={save} disabled={saving}>保存</Button>
         </DialogFooter>
       </DialogContent>
@@ -639,7 +639,7 @@ function RegisterDialog({ site, reg, onClose }: {
           )}
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>关闭</Button>
+          <Button variant="outline" onClick={onClose}>关闭</Button>
           <Button onClick={() => copy(command)} disabled={!command}>
             <Copy className="size-4" /> 复制
           </Button>
@@ -742,7 +742,7 @@ function InstallDialog({ node, site, onClose, onRotated }: {
           </div>
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>关闭</Button>
+          <Button variant="outline" onClick={onClose}>关闭</Button>
           {offline && node.offline_only ? <OfflineUpgradeButton node={node} /> : <Button onClick={() => copy(offline ? 'sh /root/agent-offline-install.sh "$SHA256" "$PACKAGE"' : command)} disabled={!offline && !command}>
             <Copy className="size-4" /> {offline ? "复制命令模板" : "复制"}
           </Button>}
@@ -1155,7 +1155,7 @@ function Ping({ nodes }: { nodes: Node[] }) {
               <div className="shrink-0 border-t px-5 py-3">
                 {saveError && !saveError.field && <p role="alert" className="mb-2 max-h-20 overflow-auto text-sm text-destructive [overflow-wrap:anywhere]">{saveError.message}</p>}
                 <DialogFooter className="flex-row justify-end">
-                  <Button type="button" variant="ghost" onClick={closeEditor} disabled={saving}>取消</Button>
+                  <Button type="button" variant="outline" onClick={closeEditor} disabled={saving}>取消</Button>
                   <Button type="submit" disabled={saving}>{saving ? "保存中…" : "保存"}</Button>
                 </DialogFooter>
               </div>
@@ -1522,7 +1522,7 @@ function SectionLinks({ links }: { links: readonly (readonly [string, string])[]
     const id = location.hash.slice(1)
     if (links.some(([target]) => target === id)) document.getElementById(id)?.focus()
   }, [links])
-  return <div className="section-links" role="group" aria-label="页内跳转">
+  return <div className="admin-control-group section-links" role="group" aria-label="页内跳转">
     <ArrowDownToLine aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
     {links.map(([id, label]) => <a key={id} href={`#${id}`}>{label}</a>)}
   </div>
