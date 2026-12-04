@@ -36,7 +36,16 @@
   gap: .125rem;
 }
 .node-status-filters button { gap: .4rem; border-radius: .75rem; }
-.node-status-filters .tnum { font-size: .75rem; }
+.node-status-filters .tnum {
+  min-width: 1.25rem;
+  padding-inline: .2rem;
+  border-radius: .35rem;
+  background: var(--admin-inset);
+  font-size: .75rem;
+  line-height: 1.125rem;
+  text-align: center;
+}
+.node-status-filters [aria-pressed=true] .tnum { background: var(--control-selection-edge); }
 
 @container nodes (width >= 28rem) and (width < 49rem) {
   .node-toolbar { grid-template-columns: auto minmax(0, 16rem); }
@@ -111,6 +120,20 @@
 .node-table .node-status { flex-direction: column; align-items: flex-start; }
 .node-table .node-price { flex-direction: column; align-items: flex-start; }
 .node-table :is(.node-price, .node-expiry) { font-size: .8125rem; }
+.node-expiry-date { font-variant-numeric: tabular-nums; }
+.node-traffic { display: grid; gap: .3rem; }
+.node-traffic-track {
+  width: 100%;
+  max-width: 5rem;
+  height: .25rem;
+  border-radius: 1rem;
+  background: var(--admin-divider);
+  overflow: hidden;
+}
+.node-traffic-track > span { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
+.node-traffic-track[data-exceeded] > span { background: var(--destructive); }
+.node-mobile-heading { display: grid; gap: .4rem; }
+.node-mobile-heading > :first-child { font-size: 1rem; }
 
 @container (width < 48rem) {
   .node-table th:first-child { width: 17%; }
@@ -218,6 +241,11 @@
 }
 
 .node-mobile-metrics > div { min-width: 0; overflow-wrap: anywhere; }
+@container (width < 22rem) {
+  .node-mobile-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .node-mobile-metrics > :first-child { grid-column: 1 / -1; }
+  .node-mobile-metrics .node-traffic-track { max-width: none; }
+}
 .node-actions[data-layout="mobile"] .node-action {
   min-height: 2.75rem;
   flex-direction: row;
@@ -234,6 +262,13 @@
 @container (width >= 39rem) {
   .node-actions[data-layout="mobile"] .node-action-grid { grid-template-columns: repeat(9, minmax(0, 1fr)); }
   .node-actions[data-layout="mobile"] .node-action { flex-direction: column; gap: .1875rem; }
+}
+
+@container (width < 48rem) {
+  .node-actions[data-layout="table"] .node-action-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(4.5em, 1.2fr);
+    font-size: .6875rem;
+  }
 }
 
 @container (width >= 48rem) {

@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { Glass } from "glisse"
+import { Eye, EyeOff } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -24,8 +25,9 @@ function callbackError(): string {
   return reason ?? ""
 }
 
-export function Login({ github, passwordEnabled, onDone }: { github: boolean; passwordEnabled: boolean; onDone: () => void }) {
+export function Login({ siteName, github, passwordEnabled, onDone }: { siteName: string; github: boolean; passwordEnabled: boolean; onDone: () => void }) {
   const [password, setPassword] = useState("")
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState(callbackError)
   const [busy, setBusy] = useState(false)
 
@@ -46,41 +48,48 @@ export function Login({ github, passwordEnabled, onDone }: { github: boolean; pa
 
   return (
     <main className="grid min-h-svh place-items-center p-4 sm:p-6">
-      <Glass variant="regular" className="admin-login-glass flex w-full max-w-sm flex-col gap-5 rounded-xl border p-6">
-        <div className="flex items-center gap-3">
-          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={36} height={36} className="size-9 shrink-0 rounded-lg" />
-          <h1 className="text-xl font-semibold tracking-tight">登录后台</h1>
-        </div>
+      <Glass variant="regular" className="admin-login-glass flex w-full max-w-sm flex-col gap-5 rounded-2xl border p-6 sm:p-8">
+        <header className="flex items-center gap-3 border-b border-(--admin-divider) pb-5">
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={44} height={44} className="size-11 shrink-0 rounded-xl" />
+          <div className="min-w-0">
+            <p className="mb-0.5 truncate text-sm text-muted-foreground" title={siteName}>{siteName}</p>
+            <h1 className="text-2xl font-semibold tracking-tight">登录后台</h1>
+          </div>
+        </header>
 
         {error && (
           <p role="alert" data-tone="error" className="admin-notice px-3 py-2 text-sm">{error}</p>
         )}
 
         {github && (
-          <>
-            <Button asChild variant="outline" className="w-full">
-              <a href="/api/auth/github">
-                <GithubMark /> 使用 GitHub 登录
-              </a>
-            </Button>
-            {passwordEnabled && <div aria-hidden="true" className="border-t border-(--admin-divider)" />}
-          </>
+          <Button asChild className="w-full">
+            <a href="/api/auth/github">
+              <GithubMark /> 使用 GitHub 登录
+            </a>
+          </Button>
         )}
 
         {passwordEnabled && <form onSubmit={submit} className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="password" className="text-xs">应急密码</Label>
-            <Input
-              id="password"
-              type="password"
-              name="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-            />
+            <div className="relative">
+              <Input
+                id="password"
+                type={showPassword ? "text" : "password"}
+                className="h-11 pe-12"
+                name="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+              <Button type="button" variant="ghost" size="icon" className="absolute inset-y-0 end-0 size-11"
+                aria-label="显示密码" aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}>
+                {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+              </Button>
+            </div>
           </div>
-          <Button type="submit" className="w-full" disabled={busy}>
+          <Button type="submit" variant={github ? "outline" : "default"} className="w-full" disabled={busy}>
             {busy ? "登录中…" : "登录"}
           </Button>
         </form>}

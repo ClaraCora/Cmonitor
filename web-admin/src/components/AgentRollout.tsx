@@ -108,21 +108,25 @@ function BatchProgress({ batch, name }: { batch: Batch; name: (id: number) => st
     ? (batch.reason ? '等待已开始的节点完成' : '进行中')
     : ({ done: '全部完成', stopped: '已停止' }[batch.status] ?? '状态未知')
   return (
-    <section aria-label="最近批次" className="min-w-0 space-y-2 rounded-lg border p-3 text-sm">
-      <p role="status" className="font-medium">批次 #{batch.id} · v{batch.target} · {status}</p>
-      <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+    <section aria-label="最近批次" className="admin-inset min-w-0 space-y-2 p-3 text-sm">
+      <p role="status" className="tnum flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 font-semibold">
+        <span>批次 #{batch.id} · v{batch.target}</span>
+        <span className="rollout-phase" data-phase={batch.status}>{status}</span>
+      </p>
+      <p className="tnum flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span>已验证 {counts.verified ?? 0}/{batch.items.length}</span>
         {['failed', 'skipped', 'rolled_back', 'unconfirmed'].filter(key => counts[key]).map(key => (
           <span key={key}>{phases[key]} {counts[key]}</span>
         ))}
       </p>
-      {batch.reason && <p className="break-words">{batch.reason}</p>}
+      {batch.items.length > 0 && <progress aria-label="已验证节点" className="rollout-progress" value={counts.verified ?? 0} max={batch.items.length} />}
+      {batch.reason && <p className="text-(--notice-warning) [overflow-wrap:anywhere]">{batch.reason}</p>}
       <ol className="max-h-64 divide-y overflow-y-auto border-t">
         {batch.items.map((item, index) => (
           <li key={item.node} className="space-y-1 py-2">
             <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
               <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{index === 0 ? '首台 · ' : ''}{name(item.node)}</span>
-              <span>{phases[item.status] ?? '未知阶段'}</span>
+              <span className="rollout-phase" data-phase={item.status}>{phases[item.status] ?? '未知阶段'}</span>
             </div>
             {item.reason && <p className="break-words text-xs">{item.reason}</p>}
             {(!!item.updated_at || !!item.deadline) && <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
@@ -217,11 +221,12 @@ export function AgentRollout({ nodes, site }: { nodes: Node[]; site: string }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild><Button variant="outline"><Download aria-hidden="true" />升级 Agent</Button></DialogTrigger>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
+      <DialogContent className="flex min-h-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-xl sm:p-0">
+        <DialogHeader className="shrink-0 border-b px-4 py-4 sm:px-6">
           <DialogTitle>批量升级 Agent</DialogTitle>
           <DialogDescription>首台以目标版本恢复上报后，其余已选节点将并行升级。关闭窗口后批次仍会继续。</DialogDescription>
         </DialogHeader>
+        <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
         {readError && <div role="alert" data-tone="error" className="admin-notice flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
           <span>{state ? '刷新失败，显示上次读取的状态。' : '无法读取节点状态。'}{readError}</span>
           <Button size="sm" variant="outline" onClick={() => setRevision(value => value + 1)}>重新读取</Button>
@@ -240,7 +245,7 @@ export function AgentRollout({ nodes, site }: { nodes: Node[]; site: string }) {
           </ul>
         </details>}
         {canChoose && <fieldset disabled={!fresh || busy} className="min-w-0 space-y-2">
-          <legend className="mb-2 font-medium">选择节点 · 目标 v{state.target}</legend>
+          <legend className="tnum mb-2 font-semibold">选择节点 · 目标 v{state.target}</legend>
           <div className="flex flex-wrap items-center gap-2">
             {retryNodes.length > 0 && <Button type="button" variant="outline" onClick={() => select(retryNodes)}>
               选择可重试节点（{retryNodes.length} 台）
@@ -252,12 +257,12 @@ export function AgentRollout({ nodes, site }: { nodes: Node[]; site: string }) {
             <Button type="button" variant="ghost" disabled={!chosen.length} onClick={() => select([])}>清空选择</Button>
           </div>
           {selectionStale && <p role="alert" className="text-sm text-destructive">所选节点状态已变化，请重新选择可升级节点。</p>}
-          <div className="admin-inset max-h-64 overflow-y-auto overscroll-contain px-3">
+          <div className="rollout-choices admin-inset max-h-64 divide-y overflow-y-auto px-1">
             {nodes.map(node => {
               const reason = state.nodes[node.id] ?? 'offline'
               const selected = chosen.includes(node.id)
-              return <div key={node.id} className="border-b py-2">
-                <label className="grid min-h-10 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 text-sm">
+              return <div key={node.id} className="py-1">
+                <label className="grid min-h-11 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 rounded-md px-2 py-1 text-sm has-checked:bg-(--control-selection) has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
                 <input type="checkbox" className="size-4 accent-primary" disabled={!selected && (reason !== 'ready' || chosen.length >= maxBatchSize)} checked={selected}
                   onChange={() => select(selected ? chosen.filter(id => id !== node.id) : [...chosen, node.id])} />
                 <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{node.name}</span>
@@ -265,7 +270,7 @@ export function AgentRollout({ nodes, site }: { nodes: Node[]; site: string }) {
                   <WorkerInfo heartbeat={state.workers?.[node.id]} />
                 </span>
                 </label>
-                {state.maintenance?.[node.id] === 'offline_only' && <div className="mt-1 pl-6"><OfflineUpgradeButton node={node} /></div>}
+                {state.maintenance?.[node.id] === 'offline_only' && <div className="mt-1 ps-9"><OfflineUpgradeButton node={node} /></div>}
               </div>
             })}
           </div>
@@ -280,8 +285,9 @@ export function AgentRollout({ nodes, site }: { nodes: Node[]; site: string }) {
             <pre className="admin-inset whitespace-pre-wrap break-all p-3 text-xs select-all">{`curl --proto '=https' -fsS ${updaterSite}/install.sh | sh -s -- --updater-only`}</pre>
           </div>
         </details>}
-        {canChoose && <DialogFooter>
-          <span className="mr-auto min-w-0 self-center text-sm [overflow-wrap:anywhere]">{chosen.length ? `首台验证：${name(chosen[0])}` : '先勾选要验证的首台节点'}</span>
+        </div>
+        {canChoose && <DialogFooter className="shrink-0 border-t bg-(--admin-inset) px-4 py-3 sm:items-center sm:px-6">
+          <span className="min-w-0 text-sm [overflow-wrap:anywhere] sm:mr-auto">{chosen.length ? `首台验证：${name(chosen[0])}` : '先勾选要验证的首台节点'}</span>
           <Button disabled={!fresh || busy || !chosen.length || selectionStale} onClick={start}>
             {busy ? '正在提交…' : `开始升级${chosen.length ? `（${chosen.length} 台）` : ''}`}
           </Button>

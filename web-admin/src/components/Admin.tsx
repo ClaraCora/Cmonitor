@@ -14,10 +14,12 @@ import { api, changes, needsInventory, provisioningSite, trafficCorrection, uplo
 import { bytes, CYCLES } from "@/lib/format"
 import regionCodes from "@/lib/region-codes.txt?raw"
 import { AgentRollout } from "./AgentRollout"
+import "./operations-views.css"
 import { NodeInventory } from "./NodeInventory"
 import { GlassSurface } from "@/components/ui/glass"
 import { OfflineUpgradeButton } from "./OfflineUpgradeButton"
 import { trackRestore, useRestoreOperation } from "@/lib/restore"
+import "./settings-views.css"
 
 // Counters the panel can correct after migration or an accounting error.
 const TRAFFIC_FIELDS = [
@@ -1037,6 +1039,7 @@ function Ping({ nodes }: { nodes: Node[] }) {
     })
 
   const coveredNodes = new Set(tasks.flatMap((task) => task.nodes)).size
+  const nodeNames = new Map(nodes.map(node => [node.id, node.name]))
   const selectedIds = new Set(editing?.nodes)
   const selectedCount = nodes.filter(node => selectedIds.has(node.id)).length
   const query = nodeQuery.trim().toLowerCase()
@@ -1050,7 +1053,7 @@ function Ping({ nodes }: { nodes: Node[] }) {
       return { ...task, nodes: selected ? [...assigned, ...visibleIds] : assigned }
     })
   }
-  const desktopColumns = "lg:grid-cols-[minmax(0,1fr)_minmax(5rem,0.25fr)_minmax(6rem,0.3fr)_auto]"
+  const desktopColumns = "lg:grid-cols-[minmax(0,1fr)_minmax(5rem,.24fr)_minmax(8rem,.44fr)_auto]"
 
   return (
     <div className="space-y-4">
@@ -1069,14 +1072,25 @@ function Ping({ nodes }: { nodes: Node[] }) {
           </div>
           <ul aria-label="监控目标" className="divide-y">
             {tasks.map((task) => (
-              <li key={task.id} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5 lg:gap-x-4 ${desktopColumns}`}>
+              <li key={task.id} className={`probe-task grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5 lg:gap-x-4 ${desktopColumns}`}>
                 <div className="col-span-2 min-w-0 space-y-1 lg:col-auto">
                   <h2 className="text-sm font-semibold [overflow-wrap:anywhere]">{task.name}</h2>
                   <p translate="no" className="font-mono text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{task.target}</p>
                 </div>
                 <dl className="tnum flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground lg:contents lg:text-sm">
                   <div><dt className="sr-only">探测间隔</dt><dd><span aria-hidden="true" className="lg:hidden">每 </span>{task.interval} 秒</dd></div>
-                  <div><dt className="sr-only">运行节点</dt><dd className={task.nodes.length ? "lg:text-foreground" : "font-medium"}>{task.nodes.length ? `${task.nodes.length} 个节点` : "未分配节点"}</dd></div>
+                  <div className="min-w-0"><dt className="sr-only">运行节点</dt><dd>
+                    {task.nodes.length ? (
+                      <details className="probe-assignment">
+                        <summary aria-label={`${task.name}的运行节点，${task.nodes.length} 个`}>
+                          {task.nodes.length} 个节点<ChevronRight aria-hidden="true" />
+                        </summary>
+                        <ul aria-label="已分配节点" className="max-h-40 space-y-1 overflow-y-auto overscroll-contain border-s ps-2 text-xs [overflow-wrap:anywhere]">
+                          {task.nodes.map(id => <li key={id}>{nodeNames.get(id) ?? `节点 #${id}`}</li>)}
+                        </ul>
+                      </details>
+                    ) : <span className="font-medium text-(--notice-warning)">未分配节点</span>}
+                  </dd></div>
                 </dl>
                 <div className="flex items-center justify-end gap-1 lg:w-28">
                   <Button variant="ghost" size="sm" onClick={(event) => openEditor(task, event.currentTarget)} aria-label={`编辑监控：${task.name}`}>
@@ -1307,22 +1321,22 @@ function Themes() {
           <p className="font-medium">暂无可用主题</p>
           <p className="text-sm text-muted-foreground">上传主题包后即可为状态页启用。</p>
         </Card>}
-        <div className="grid items-start gap-3 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2">
           {sortedThemes.map((theme) => {
             const canUpdate = updatable(theme)
             const sourceUrl = /^https?:\/\//i.test(theme.url) ? theme.url : undefined
             return (
-              <Card key={theme.short} className={`min-w-0 gap-3 p-4 sm:p-5 ${theme.selected ? "border-primary/35" : ""}`}>
+              <Card key={theme.short} data-current={theme.selected} className="theme-entry min-w-0 gap-3 p-4 sm:p-5">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="min-w-0 font-semibold [overflow-wrap:anywhere]">{theme.name}</h3>
+                    <h3 className="min-w-0 text-base font-semibold [overflow-wrap:anywhere]">{theme.name}</h3>
                     {theme.selected && <Badge className="border-(--control-selection-edge) bg-(--control-selection) text-(--control-accent)">当前使用</Badge>}
                     {theme.builtin && <Badge variant="secondary" className="font-normal">内置</Badge>}
                   </div>
-                  {theme.description && <p className="mt-2 text-sm leading-relaxed [overflow-wrap:anywhere]">{theme.description}</p>}
-                  {(theme.author || theme.version) && <p translate="no" className="tnum mt-1.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                    {[theme.author, theme.version].filter(Boolean).join(" · ")}
-                  </p>}
+                  {(theme.author || theme.version) && <dl className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {theme.version && <div className="flex min-w-0 gap-1"><dt>版本</dt><dd translate="no" className="tnum font-medium text-foreground">{theme.version}</dd></div>}
+                    {theme.author && <div className="flex min-w-0 gap-1"><dt className="shrink-0">作者</dt><dd translate="no">{theme.author}</dd></div>}
+                  </dl>}
                 </div>
                 {/* Optional preview.png returns 404. Keep the button out of the layout until it loads. */}
                 <button
@@ -1349,7 +1363,8 @@ function Themes() {
                   />
                   <span className="absolute right-2 bottom-2 rounded-sm border bg-popover px-2 py-1 text-xs text-foreground group-hover:bg-accent">查看预览</span>
                 </button>
-                {(!theme.selected || canUpdate || !theme.builtin || sourceUrl) && <div className="flex flex-wrap items-center gap-1 border-t pt-3 sm:gap-2">
+                {theme.description && <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{theme.description}</p>}
+                {(!theme.selected || canUpdate || !theme.builtin || sourceUrl) && <div className="mt-auto flex flex-wrap items-center gap-1 border-t pt-3 sm:gap-2">
                   {!theme.selected && <Button size="sm" variant="outline" disabled={!!busy || !!error} onClick={() => select(theme.short)}>
                     {busy === `select:${theme.short}` ? "切换中…" : "启用主题"}
                   </Button>}
@@ -1370,7 +1385,7 @@ function Themes() {
                       directory to delete -- it is also the fallback everything
                       else lands on. */}
                   {!theme.builtin && (
-                    <Button size="icon" variant="ghost" title={`删除 ${theme.name}`} aria-label={`删除 ${theme.name}`} disabled={!!busy || !!error} onClick={() => setDoomed(theme)}>
+                    <Button size="icon" variant="ghost" className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive" title={`删除 ${theme.name}`} aria-label={`删除 ${theme.name}`} disabled={!!busy || !!error} onClick={() => setDoomed(theme)}>
                       <Trash2 aria-hidden="true" />
                     </Button>
                   )}
@@ -1543,13 +1558,13 @@ function SettingsTab() {
     <div className="space-y-4">
       <PageHeader title="设置" />
       {!s ? <LoadState error={error} retry={load} /> : (
-      <Card className="gap-0 overflow-hidden p-0">
+      <Card className="@container gap-0 overflow-hidden p-0">
         <form onSubmit={event => {
           event.preventDefault()
           const patch = Object.fromEntries([...dirtyKeys].map(key => [key, String(s[key] ?? "").trim()]))
           if (dirty && !saving) void save(patch)
         }}>
-        <div className="grid divide-y xl:grid-cols-2 xl:divide-x xl:divide-y-0">
+        <div className="grid divide-y @3xl:grid-cols-2 @3xl:divide-x @3xl:divide-y-0">
           <section aria-labelledby="public-settings-title" className="min-w-0 space-y-5 p-4 sm:p-5">
             <h2 id="public-settings-title" className="text-base font-semibold">公开状态页</h2>
             <Field label="站点名称">
@@ -1570,6 +1585,11 @@ function SettingsTab() {
                 placeholder={"例如：游走\n主力\n备用"}
               />
               {tagError && <p id={tagErrorId} className="text-sm text-destructive" role="status">{tagError}</p>}
+              {!tagError && tags.length > 0 && (
+                <ul aria-label="状态页标签显示顺序" className="settings-tag-preview">
+                  {tags.map(tag => <li key={tag}>{tag}</li>)}
+                </ul>
+              )}
             </Field>
             <div className="divide-y border-y">
               <div className="flex min-h-11 items-center justify-between gap-4 py-2.5">
@@ -1624,7 +1644,9 @@ function SettingsTab() {
           </section>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t bg-muted/20 px-4 py-3 sm:px-5">
-          <span role="status" className="text-xs text-muted-foreground">{saving ? "正在保存修改…" : dirty ? "有未保存的修改" : ""}</span>
+          <span role="status" className="settings-save-state text-xs" data-dirty={dirty}>
+            {saving ? "正在保存修改…" : dirty ? "有未保存的修改" : ""}
+          </span>
           <Button size="sm" type="submit" className="ml-auto" disabled={saving || !dirty}>
             {saving ? "保存中…" : "保存站点设置"}
           </Button>
@@ -1680,7 +1702,7 @@ function TemplatePreview({ template, site, json = false }: { template: string; s
 // channel is configured, so the closed card still answers the common question.
 function ChannelCard({ title, configured, dirty, children }: { title: string; configured: boolean; dirty: boolean; children: React.ReactNode }) {
   return (
-    <Card className="gap-0 p-0">
+    <Card className="@container gap-0 p-0">
       <details className="admin-disclosure admin-disclosure-panel">
         <summary className="justify-between text-sm">
           <span className="flex items-center gap-2 font-medium">
@@ -1802,7 +1824,7 @@ function NotificationHistory() {
         return <li key={`${item.id}:${item.channel}`} className="space-y-1.5 py-3 text-sm [contain-intrinsic-block-size:auto_4rem] [content-visibility:auto]">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <span className="min-w-0 [overflow-wrap:anywhere]">{item.title}</span>
-            <span className={`text-xs ${failed ? "text-destructive" : "text-muted-foreground"}`}>{status}</span>
+            <Badge variant={failed ? "destructive" : item.status === "delivered" ? "success" : "outline"}>{status}</Badge>
           </div>
           <p className="text-xs text-muted-foreground">{new Date(item.created_at * 1000).toLocaleString("zh-CN")} · {item.channel} · 尝试 {item.attempts} 次</p>
           {item.last_error && <p className="text-xs text-destructive [overflow-wrap:anywhere]">{item.last_error}</p>}
@@ -1862,7 +1884,7 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
       <SectionLinks links={notifyLinks} />
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
       <ChannelCard title="Telegram" configured={telegramReady} dirty={telegramDirty}>
-        <div className="grid gap-4 @2xl:grid-cols-2">
+        <div className="grid gap-4 @md:grid-cols-2">
           <Field label="Bot Token" hint={secretHint("notify_telegram_token")}>
             <Input
               type="password"
@@ -1953,7 +1975,7 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
             {s.notify_webhook_headers_set && (
               <Button size="sm" variant="ghost" disabled={saving || testing} onClick={() => setClear("headers")}>清除请求头</Button>
             )}
-            <div className="grid gap-4 @2xl:grid-cols-2">
+            <div className="grid gap-4 @md:grid-cols-2">
               <Field label="自定义成功字段" hint="可选，使用 JSON Pointer，例如 /code。">
                 <Input name="webhook-success-path" autoComplete="off" value={text("notify_webhook_success_path")} spellCheck={false} onChange={e => set("notify_webhook_success_path", e.target.value)} placeholder="/code" />
               </Field>
@@ -1988,25 +2010,31 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
           if (ruleKeys.length && !saving) void save(Object.fromEntries(ruleKeys.map(key => [key,text(key)])))
         }}>
         <h2 id="notify-rules-title" tabIndex={-1} className="text-base font-semibold">提醒规则</h2>
-        <div className="grid gap-4 @xl:grid-cols-3">
-          <Field label="离线宽限期（分钟）" hint="断开超过这么久才算离线，1–30">
-            <Input name="notify_grace" type="number" required min={1} max={30} value={text("notify_grace")} onChange={(e) => set("notify_grace", e.target.value)} />
-          </Field>
-          <Field label="流量提醒（%）" hint="本期用量达到该比例和 100% 时各提醒一次，0 关闭">
-            <Input name="notify_traffic" type="number" required min={0} max={100} value={text("notify_traffic")} onChange={(e) => set("notify_traffic", e.target.value)} />
-          </Field>
-          <Field label="到期提醒（天）" hint="每天 9 点汇总这么多天内到期的节点，0 关闭">
-            <Input name="notify_expiry" type="number" required min={0} max={365} value={text("notify_expiry")} onChange={(e) => set("notify_expiry", e.target.value)} />
-          </Field>
-        </div>
-        <div className="grid gap-4 @xl:grid-cols-2">
-          {([
-            ["notify_disk_percent","磁盘告警阈值（%）","0 关闭；恢复阈值低 5 个百分点",0,100],
-            ["notify_disk_minutes","磁盘持续时间（分钟）","达到阈值并持续 1–120 分钟才提醒",1,120],
-            ["notify_ping_failures","TCP 连续失败次数","最多 20 次，0 关闭；成功后发恢复通知",0,20],
-            ["notify_cooldown","重复告警冷却（分钟）","恢复后再次提醒的间隔，1–1440 分钟",1,1440],
-          ] as const).map(([key,label,hint,min,max]) => <Field key={key} label={label} hint={hint}><Input name={key} type="number" required min={min} max={max} value={text(key)} onChange={e => set(key,e.target.value)} /></Field>)}
-        </div>
+        <fieldset className="settings-rule-group">
+          <legend>节点与账期</legend>
+          <div className="grid gap-4 @xl:grid-cols-3">
+            <Field label="离线宽限期（分钟）" hint="断开超过这么久才算离线，1–30">
+              <Input name="notify_grace" type="number" required min={1} max={30} value={text("notify_grace")} onChange={(e) => set("notify_grace", e.target.value)} />
+            </Field>
+            <Field label="流量提醒（%）" hint="本期用量达到该比例和 100% 时各提醒一次，0 关闭">
+              <Input name="notify_traffic" type="number" required min={0} max={100} value={text("notify_traffic")} onChange={(e) => set("notify_traffic", e.target.value)} />
+            </Field>
+            <Field label="到期提醒（天）" hint="每天 9 点汇总这么多天内到期的节点，0 关闭">
+              <Input name="notify_expiry" type="number" required min={0} max={365} value={text("notify_expiry")} onChange={(e) => set("notify_expiry", e.target.value)} />
+            </Field>
+          </div>
+        </fieldset>
+        <fieldset className="settings-rule-group">
+          <legend>资源与连通性</legend>
+          <div className="grid gap-4 @xl:grid-cols-2">
+            {([
+              ["notify_disk_percent","磁盘告警阈值（%）","0 关闭；恢复阈值低 5 个百分点",0,100],
+              ["notify_disk_minutes","磁盘持续时间（分钟）","达到阈值并持续 1–120 分钟才提醒",1,120],
+              ["notify_ping_failures","TCP 连续失败次数","最多 20 次，0 关闭；成功后发恢复通知",0,20],
+              ["notify_cooldown","重复告警冷却（分钟）","恢复后再次提醒的间隔，1–1440 分钟",1,1440],
+            ] as const).map(([key,label,hint,min,max]) => <Field key={key} label={label} hint={hint}><Input name={key} type="number" required min={min} max={max} value={text(key)} onChange={e => set(key,e.target.value)} /></Field>)}
+          </div>
+        </fieldset>
         <div className="flex min-h-11 items-center justify-between gap-3 border-y text-sm">
           <Label htmlFor="notify-login-switch" className="cursor-pointer leading-snug">登录后台时提醒</Label>
           <Switch id="notify-login-switch" checked={s.notify_login !== "off"} onCheckedChange={(v) => set("notify_login", v ? "on" : "off")} />
@@ -2172,12 +2200,12 @@ function Security({ site }: { site: string }) {
         <SectionLinks links={securityLinks} />
       </PageHeader>
       {!s ? <LoadState error={error} retry={load} /> : <div className="grid items-start gap-4 @4xl:grid-cols-2">
-      <Card className="min-w-0 gap-4 p-4 sm:p-5" aria-labelledby="github-login-title">
+      <Card className="@container min-w-0 gap-4 p-4 sm:p-5" aria-labelledby="github-login-title">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <h2 id="github-login-title" className="text-base font-semibold">GitHub 单点登录</h2>
           <Badge variant={verified && !githubDirty ? "success" : "outline"} role="status">{githubDirty ? "有未保存的修改" : verified ? "已验证" : s.github_status_unknown ? "验证状态待确认" : s.github_ready ? "待登录验证" : "未配置完整"}</Badge>
         </div>
-        <div className="flex flex-wrap items-start justify-between gap-2 admin-inset p-3">
+        <div className="security-callback admin-inset p-3">
           <div className="min-w-0 space-y-1">
             <p className="text-xs font-medium text-muted-foreground">OAuth App 回调地址</p>
             <code translate="no" className="block text-xs [overflow-wrap:anywhere]">{callback}</code>
@@ -2185,7 +2213,7 @@ function Security({ site }: { site: string }) {
           <Button variant="outline" size="sm" onClick={() => copy(callback)}><Copy aria-hidden="true" />复制回调地址</Button>
         </div>
         <form className="space-y-4" onSubmit={saveGitHub}>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 @md:grid-cols-2">
           <Field label="Client ID">
             <Input name="github-client-id" autoComplete="off" disabled={!passwordEnabled || saving} autoCapitalize="none" spellCheck={false} value={String(s.github_client_id ?? "")} onChange={(e) => set("github_client_id", e.target.value)} />
           </Field>
@@ -2229,18 +2257,21 @@ function Security({ site }: { site: string }) {
           <Switch id="password-login-switch" aria-describedby="password-login-hint" checked={passwordEnabled} disabled={saving || (passwordEnabled && !verified)} onCheckedChange={async (enabled) => { if (await save({ password_login: enabled ? "on" : "off" })) setSessionRevision(n => n + 1) }} />
         </div>
         {!passwordEnabled && <p className="text-sm text-muted-foreground">GitHub 无法登录时，可在 Hub 服务器执行 <code className="break-all">sudo /opt/monitor/monitor-hub --db /opt/monitor/data/monitor.db --reset-password</code> 恢复。</p>}
-        <Field label="新密码" hint="至少 12 位；修改密码不会自动开启密码登录">
-          <Input name="new-password" type="password" disabled={saving} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
-        </Field>
-        <div>
-          <Button
-            size="sm"
-            disabled={saving || password.length < 12}
-            onClick={async () => { if (await save({ admin_password: password })) { setPassword(""); setSessionRevision(n => n + 1) } }}
-          >
-            修改密码
-          </Button>
-        </div>
+        <form className="space-y-4" onSubmit={async event => {
+          event.preventDefault()
+          if (saving || password.length < 12) return
+          if (await save({ admin_password: password })) {
+            setPassword("")
+            setSessionRevision(n => n + 1)
+          }
+        }}>
+          <Field label="新密码" hint="至少 12 位；修改密码不会自动开启密码登录">
+            <Input name="new-password" type="password" required minLength={12} disabled={saving} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
+          </Field>
+          <div className="border-t pt-3">
+            <Button type="submit" size="sm" disabled={saving || password.length < 12}>修改密码</Button>
+          </div>
+        </form>
       </Card>
       </div>}
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
@@ -2389,7 +2420,7 @@ function Data() {
         </div>
         {info.backup_error && <p role="alert" data-tone="error" className="admin-notice px-3 py-2 text-sm">最近备份失败：{info.backup_error}</p>}
         {backup?.stale && <p role="alert" data-tone="warning" className="admin-notice px-3 py-2 text-sm">备份状态尚未上报或已过期，请检查服务器上的状态上报任务。</p>}
-        <dl className="grid gap-4 admin-inset p-3 @xl:grid-cols-3 sm:p-4">
+        <dl className="backup-run-summary">
           {stat("最近成功（本地时间）", info.backup_success ? new Date(Number(info.backup_success) * 1000).toLocaleString("zh-CN") : "尚无成功记录")}
           {stat("下次执行（服务器时间）", (backup?.scheduler.state === "active" ? backup.scheduler.next_run : null)?.replace(/^\w+ (\d{4}-\d{2}-\d{2}) /, "$1 ") ?? "暂无下次执行时间")}
           {stat("已有备份", backup?.copies != null ? `${backup.copies} 份` : "无法读取备份目录")}
@@ -2407,10 +2438,12 @@ function Data() {
       </Card>
       <Card className="gap-4 p-4 sm:p-5">
         <h2 className="text-base font-semibold">数据库</h2>
-        <dl className="grid grid-cols-2 gap-4 @xl:grid-cols-4">
+        <dl aria-label="数据库空间" className="database-footprint">
           {stat("文件大小", bytes(info.size))}
           {stat("预写日志", bytes(info.wal))}
           {stat("可回收空间", bytes(info.free))}
+        </dl>
+        <dl aria-label="历史保留与记录数" className="database-records">
           {stat("保留天数", `${info.retention} 天`)}
           {/* 和保留天数并排：跨度小于保留期是还没攒够，大于保留期就是每小时
               那次 prune 没在跑。 */}
@@ -2503,16 +2536,24 @@ function Data() {
 
 // Each area is its own route rather than a tab, so a page can be linked to and a
 // reload returns to the same section.
-const ADMIN_SECTIONS = [
+const MONITORING_SECTIONS = [
   { path: "/clara/nodes", label: "节点", icon: Server },
   { path: "/clara/visitors", label: "访客", icon: Users },
   { path: "/clara/ping", label: "延迟", icon: Radio },
   { path: "/clara/notify", label: "通知", icon: Bell },
+] as const
+const SYSTEM_SECTIONS = [
   { path: "/clara/data", label: "数据与备份", icon: Database },
   { path: "/clara/themes", label: "主题", icon: Palette },
   { path: "/clara/security", label: "安全", icon: Shield },
   { path: "/clara/settings", label: "设置", icon: Settings },
 ] as const
+
+const NAV_GROUPS = [
+  { title: "监控", sections: MONITORING_SECTIONS },
+  { title: "系统管理", sections: SYSTEM_SECTIONS },
+] as const
+const ADMIN_SECTIONS = [...MONITORING_SECTIONS, ...SYSTEM_SECTIONS]
 
 export function Admin({
   path,
@@ -2581,24 +2622,28 @@ export function Admin({
 
   return (
     <div className="flex flex-col gap-5 lg:flex-row lg:gap-6">
-      <nav aria-label="后台导航" className="admin-material grid grid-cols-4 gap-1 rounded-2xl border p-1.5 min-[800px]:grid-cols-8 lg:sticky lg:top-[5.5rem] lg:flex lg:max-h-[calc(100dvh-6.5rem)] lg:w-40 lg:shrink-0 lg:flex-col lg:self-start lg:overflow-y-auto lg:p-2 xl:w-44">
+      <nav aria-label="后台导航" className="admin-nav admin-material">
         <GlassSurface />
-        {ADMIN_SECTIONS.map(({ path: to, label, icon: Icon }) => {
-          const active = path === to
-          return (
-            <Button key={to} asChild variant="choice" size="sm"
-              className="h-auto min-h-11 min-w-0 flex-col gap-1 rounded-xl px-1 py-2 text-xs whitespace-normal has-[>svg]:px-1 lg:min-h-10 lg:flex-row lg:justify-start lg:gap-2.5 lg:px-3 lg:has-[>svg]:px-3">
-              <a href={to} aria-current={active ? "page" : undefined} onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
-                e.preventDefault()
-                if (!active) go(to)
-              }}>
-                <Icon aria-hidden="true" className="size-4 shrink-0" />
-                <span className="min-w-0 text-center wrap-anywhere lg:text-start">{label}</span>
-              </a>
-            </Button>
-          )
-        })}
+        {NAV_GROUPS.map(group => (
+          <div key={group.title} role="group" aria-label={group.title} className="admin-nav-group">
+            <span aria-hidden="true" className="admin-nav-caption">{group.title}</span>
+            {group.sections.map(({ path: to, label, icon: Icon }) => {
+              const active = path === to
+              return (
+                <Button key={to} asChild variant="choice" size="sm" className="admin-nav-link">
+                  <a href={to} aria-current={active ? "page" : undefined} onClick={e => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+                    e.preventDefault()
+                    if (!active) go(to)
+                  }}>
+                    <Icon aria-hidden="true" className="size-4 shrink-0" />
+                    <span>{label}</span>
+                  </a>
+                </Button>
+              )
+            })}
+          </div>
+        ))}
       </nav>
 
       <main id="admin-content" ref={workspace} aria-label={section?.label ?? "页面不存在"} tabIndex={-1} className="admin-workspace min-w-0 flex-1 space-y-4">

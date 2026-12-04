@@ -113,7 +113,10 @@ export default function VisitorOverview({ rows }: { rows: VisitorRow[] }) {
       <div className="va-map-side">
         <div className="va-overview-head">
           <h2>访客分布</h2>
-          <p><strong>{number.format(visits.length)}</strong> 次访问<span aria-hidden="true"> · </span><strong>{number.format(ranked.length)}</strong> 个国家和地区</p>
+          <dl className="va-totals">
+            <div><dt>访问次数</dt><dd>{number.format(visits.length)}</dd></div>
+            <div><dt>国家和地区</dt><dd>{number.format(ranked.length)}</dd></div>
+          </dl>
         </div>
         <Atlas counts={counts} selected={selected} choose={choose} />
       </div>

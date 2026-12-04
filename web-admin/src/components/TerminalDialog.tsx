@@ -165,9 +165,9 @@ function LiveTerminalDialog({ node, onClose }: { node: Node; onClose: () => void
           <DialogTitle className="flex items-center gap-2"><TerminalIcon className="size-4" />{node.name} · Web Terminal</DialogTitle>
           <DialogDescription>终端命令在目标节点上以 root 权限执行。</DialogDescription>
         </DialogHeader>
-        <div className="flex items-center justify-between gap-3 px-1 text-xs text-muted-foreground">
-          <span className="flex items-center gap-2"><span className={`size-2 rounded-full ${state === "online" ? "bg-ok" : state === "error" ? "bg-destructive" : "bg-muted-foreground"}`} />{status}</span>
-          <span className="truncate" title={message}>{message}</span>
+        <div role="status" className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground">
+          <span className="flex shrink-0 items-center gap-2"><span aria-hidden="true" className={`size-2 rounded-full ${state === "online" ? "bg-ok" : state === "error" ? "bg-destructive" : "bg-muted-foreground"}`} />{status}</span>
+          <span className="min-w-0 wrap-anywhere">{message}</span>
         </div>
         <div className="terminal-surface min-h-0 overflow-hidden rounded-md border bg-[#0d1117] p-2 shadow-xs">
           <div ref={setContainer} className="h-full min-h-0 w-full" />

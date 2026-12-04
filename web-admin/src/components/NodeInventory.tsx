@@ -47,11 +47,16 @@ function NodeAddresses({ node, copy }: { node: Node; copy: (value: string) => vo
 }
 
 function NodeTraffic({ node }: { node: Node }) {
-  return <div className="tnum space-y-1">
+  const used = monthUsage(node)
+  const limited = node.traffic_limit > 0
+  return <div className="node-traffic tnum">
     <div className="flex flex-wrap items-baseline gap-x-1 font-medium [&>span]:wrap-anywhere">
-      <span>{node.traffic_incomplete && "≥ "}{bytes(monthUsage(node), undefined, node.traffic_base)}</span>
-      <span className="text-xs font-normal text-muted-foreground">/ {node.traffic_limit > 0 ? bytes(node.traffic_limit, undefined, node.traffic_base) : "不限量"}</span>
+      <span>{node.traffic_incomplete && "≥ "}{bytes(used, undefined, node.traffic_base)}</span>
+      <span className="text-xs font-normal text-muted-foreground">/ {limited ? bytes(node.traffic_limit, undefined, node.traffic_base) : "不限量"}</span>
     </div>
+    {limited && <div className="node-traffic-track" aria-hidden="true" data-exceeded={used > node.traffic_limit || undefined}>
+      <span style={{ width: `${Math.min(100, Math.max(0, used / node.traffic_limit * 100))}%` }} />
+    </div>}
     {node.traffic_incomplete && <div className="text-xs text-muted-foreground">本期历史不完整</div>}
   </div>
 }
@@ -63,8 +68,9 @@ function NodePrice({ node }: { node: Node }) {
   </div>
 }
 
-function expiry(node: Node) {
-  return node.permanent ? "永久有效" : node.expires_at || "未设置"
+function NodeExpiry({ node }: { node: Node }) {
+  if (node.permanent || !node.expires_at) return <span className="text-muted-foreground">{node.permanent ? "永久有效" : "未设置"}</span>
+  return <time dateTime={node.expires_at} className="node-expiry-date">{node.expires_at}</time>
 }
 
 function RowActions({ node, actions, canProvision, canMoveUp, canMoveDown, onMove, mobile }: {
@@ -199,14 +205,16 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
     </div> : <>
       <ul className="node-mobile-list divide-y md:hidden">
         {visible.map((node, index) => <li key={node.id} className="space-y-3 px-4 py-4">
-          <NodeName node={node} />
-          <NodeStatus node={node} />
+          <div className="node-mobile-heading">
+            <NodeName node={node} />
+            <NodeStatus node={node} />
+          </div>
           {node.offline_only && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>仅离线升级</span><OfflineUpgradeButton node={node} compact /></div>}
           <NodeAddresses node={node} copy={copy} />
           <dl className="node-mobile-metrics text-sm">
             <div><dt className="mb-1 text-xs text-muted-foreground">本期流量</dt><dd><NodeTraffic node={node} /></dd></div>
             <div><dt className="mb-1 text-xs text-muted-foreground">价格</dt><dd><NodePrice node={node} /></dd></div>
-            <div><dt className="mb-1 text-xs text-muted-foreground">到期</dt><dd className="tnum">{expiry(node)}</dd></div>
+            <div><dt className="mb-1 text-xs text-muted-foreground">到期</dt><dd className="tnum"><NodeExpiry node={node} /></dd></div>
           </dl>
           <div className="node-mobile-actions">{rowActions(node, index, true)}</div>
         </li>)}
@@ -266,7 +274,7 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
               <TableCell><NodeStatus node={node} /></TableCell>
               <TableCell><NodeTraffic node={node} /></TableCell>
               <TableCell><NodePrice node={node} /></TableCell>
-              <TableCell className="node-expiry tnum wrap-anywhere">{expiry(node)}</TableCell>
+              <TableCell className="node-expiry tnum"><NodeExpiry node={node} /></TableCell>
               <TableCell className="pr-3">{rowActions(node, index, false)}</TableCell>
             </TableRow>)}
           </TableBody>

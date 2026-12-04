@@ -1,0 +1,70 @@
+/* In the settings editor, show the same tag order the public filter will use. */
+.settings-tag-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem;
+}
+.settings-tag-preview li {
+  max-width: 100%;
+  padding: .125rem .5rem;
+  border: 1px solid var(--admin-divider);
+  border-radius: .375rem;
+  color: var(--foreground);
+  background: var(--admin-inset);
+  font-size: .75rem;
+  overflow-wrap: anywhere;
+}
+.settings-save-state { color: var(--muted-foreground); }
+.settings-save-state[data-dirty="true"] { color: var(--notice-warning); }
+
+.settings-rule-group { min-inline-size: 0; }
+.settings-rule-group legend {
+  width: 100%;
+  margin-block-end: .875rem;
+  padding-block-end: .5rem;
+  border-block-end: 1px solid var(--admin-divider);
+  font-size: .8125rem;
+  font-weight: 600;
+}
+.security-callback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem;
+}
+.security-callback > div { flex: 1 1 13rem; }
+
+.backup-run-summary,
+.database-footprint,
+.database-records {
+  display: grid;
+  min-width: 0;
+  gap: .75rem 1rem;
+}
+.backup-run-summary,
+.database-footprint {
+  padding: .875rem 1rem;
+  background: var(--admin-inset);
+  border-radius: var(--radius);
+}
+.backup-run-summary dd { font-weight: 600; }
+.database-footprint { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
+.database-footprint dd { font-size: 1.125rem; line-height: 1.4; }
+.database-records { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
+@container (min-width: 40rem) {
+  .backup-run-summary { grid-template-columns: 1fr 1fr .8fr; }
+}
+@container (max-width: 39.999rem) {
+  .backup-run-summary { gap: 0; }
+  .backup-run-summary > div {
+    display: grid;
+    grid-template-columns: minmax(5rem, .9fr) minmax(0, 1.1fr);
+    align-items: baseline;
+    gap: .75rem;
+    padding-block: .5rem;
+  }
+  .backup-run-summary > div + div { border-block-start: 1px solid var(--admin-divider); }
+  .backup-run-summary > div:first-child { padding-block-start: 0; }
+  .backup-run-summary > div:last-child { padding-block-end: 0; }
+  .backup-run-summary dd { margin: 0; text-align: end; }
+}

@@ -1,0 +1,54 @@
+.probe-assignment summary {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  min-height: 2rem;
+  border-radius: .375rem;
+  color: var(--control-accent);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+.probe-assignment summary::-webkit-details-marker { display: none; }
+.probe-assignment summary svg { width: .875rem; height: .875rem; }
+.probe-assignment summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.probe-assignment[open] summary svg { rotate: 90deg; }
+.probe-task:has(.probe-assignment[open]) { align-items: start; }
+@media (width < 64rem) {
+  .probe-task:has(.probe-assignment[open]) > dl { display: contents; }
+  .probe-task:has(.probe-assignment[open]) > dl > :first-child { grid-area: 2 / 1; align-self: center; }
+  .probe-task:has(.probe-assignment[open]) > dl > :last-child { grid-area: 3 / 1 / auto / -1; }
+  .probe-task:has(.probe-assignment[open]) > div:last-child { grid-area: 2 / 2; }
+}
+.theme-entry[data-current="true"] { border-color: var(--control-selection-edge); border-block-start: 3px solid var(--control-accent); }
+
+.rollout-progress {
+  display: block;
+  inline-size: 100%;
+  block-size: .375rem;
+  appearance: none;
+  overflow: hidden;
+  border: none;
+  border-radius: 1rem;
+  background: var(--admin-divider);
+  color: var(--notice-success);
+}
+.rollout-progress::-webkit-progress-bar { background: var(--admin-divider); }
+.rollout-progress::-webkit-progress-value { background: var(--notice-success); }
+.rollout-progress::-moz-progress-bar { background: var(--notice-success); }
+.rollout-phase { color: var(--muted-foreground); font-size: .8125rem; font-weight: 500; }
+.rollout-phase:is([data-phase="done"], [data-phase="verified"]) { color: var(--notice-success); }
+.rollout-phase:is([data-phase="running"], [data-phase="waiting"], [data-phase="installing"], [data-phase="observing"]) { color: var(--control-accent); }
+.rollout-phase:is([data-phase="stopped"], [data-phase="unconfirmed"], [data-phase="rollback_pending"], [data-phase="rolling_back"], [data-phase="rolled_back"]) { color: var(--notice-warning); }
+.rollout-phase[data-phase="failed"] { color: var(--destructive); }
+.rollout-choices label:has(input:enabled) { cursor: pointer; }
+@media (hover: hover) {
+  .rollout-choices label:has(input:enabled):hover { background: var(--control-hover); }
+  .probe-assignment summary:hover { text-decoration: underline; }
+}
+@media (pointer: coarse) {
+  .probe-assignment summary { min-height: 2.75rem; }
+}
+@media (forced-colors: active) {
+  .rollout-progress { appearance: auto; }
+}
