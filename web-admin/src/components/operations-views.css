@@ -13,14 +13,25 @@
 .probe-assignment summary svg { width: .875rem; height: .875rem; }
 .probe-assignment summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .probe-assignment[open] summary svg { rotate: 90deg; }
-.probe-task:has(.probe-assignment[open]) { align-items: start; }
+.probe-assignment[open] summary { margin-bottom: .25rem; }
+.probe-assignment ul {
+  border-inline-start: 2px solid var(--primary);
+  background: var(--admin-inset);
+  padding: .625rem .875rem;
+  border-radius: 0 .6rem .6rem 0;
+}
+.probe-task:has(.probe-assignment[open]) { align-items: start; background: color-mix(in srgb, var(--primary) 4%, transparent); }
 @media (width < 64rem) {
   .probe-task:has(.probe-assignment[open]) > dl { display: contents; }
   .probe-task:has(.probe-assignment[open]) > dl > :first-child { grid-area: 2 / 1; align-self: center; }
   .probe-task:has(.probe-assignment[open]) > dl > :last-child { grid-area: 3 / 1 / auto / -1; }
   .probe-task:has(.probe-assignment[open]) > div:last-child { grid-area: 2 / 2; }
 }
-.theme-entry[data-current="true"] { border-color: var(--control-selection-edge); border-block-start: 3px solid var(--control-accent); }
+.theme-entry[data-current="true"] {
+  border: 1px solid var(--primary);
+  box-shadow: 0 0 0 3px var(--control-selection), inset 0 1px 0 var(--admin-highlight);
+}
+.theme-entry button img { border-radius: 10px; }
 
 .rollout-progress {
   display: block;
@@ -45,10 +56,22 @@
 @media (hover: hover) {
   .rollout-choices label:has(input:enabled):hover { background: var(--control-hover); }
   .probe-assignment summary:hover { text-decoration: underline; }
+  .probe-task:hover { background-color: var(--control-hover); }
 }
 @media (pointer: coarse) {
   .probe-assignment summary { min-height: 2.75rem; }
 }
 @media (forced-colors: active) {
   .rollout-progress { appearance: auto; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .probe-task { transition: background-color 140ms ease-out; }
+  .theme-entry { transition: box-shadow 145ms ease-out, border-color 145ms ease-out, color 145ms ease-out; }
+  .probe-assignment summary svg { transition: rotate 170ms var(--admin-ease), transform 160ms var(--admin-ease); }
+  .probe-assignment[open] ul { animation: unfold 185ms var(--admin-ease); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .probe-assignment summary svg { transition: none; }
 }

@@ -6,19 +6,20 @@
 }
 .settings-tag-preview li {
   max-width: 100%;
-  padding: .125rem .5rem;
-  border: 1px solid var(--admin-divider);
-  border-radius: .375rem;
-  color: var(--foreground);
-  background: var(--admin-inset);
+  padding: .25rem .65rem;
+  border: 1px solid var(--control-selection-edge);
+  border-radius: 8px;
+  color: var(--control-accent);
+  background: var(--control-selection);
   font-size: .75rem;
   overflow-wrap: anywhere;
 }
 .settings-save-state { color: var(--muted-foreground); }
-.settings-save-state[data-dirty="true"] { color: var(--notice-warning); }
+.settings-save-state[data-dirty="true"] { color: var(--notice-warning); font-weight: 600; }
 
 .settings-rule-group { min-inline-size: 0; }
 .settings-rule-group legend {
+  color: var(--control-accent);
   width: 100%;
   margin-block-end: .875rem;
   padding-block-end: .5rem;
@@ -48,7 +49,7 @@
   border-radius: var(--radius);
 }
 .backup-run-summary dd { font-weight: 600; }
-.database-footprint { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
+.database-footprint { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); background: var(--admin-metrics-gradient); }
 .database-footprint dd { font-size: 1.125rem; line-height: 1.4; }
 .database-records { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
 @container (min-width: 40rem) {
@@ -67,4 +68,20 @@
   .backup-run-summary > div:first-child { padding-block-start: 0; }
   .backup-run-summary > div:last-child { padding-block-end: 0; }
   .backup-run-summary dd { margin: 0; text-align: end; }
+}
+.backup-run-summary[data-healthy="true"] { background: linear-gradient(110deg, color-mix(in srgb, #20b987 11%, transparent), var(--admin-inset)); }
+.backup-run-summary[data-healthy="true"] > div:first-child dd { color: var(--notice-success); }
+.settings-save-state[data-dirty="true"]::before {
+  content: '';
+  display: inline-block;
+  width: .45rem;
+  height: .45rem;
+  border-radius: 50%;
+  background: currentColor;
+  margin-inline-end: .375rem;
+  vertical-align: .1em;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-save-state { transition: box-shadow 145ms ease-out, border-color 145ms ease-out, color 145ms ease-out; }
 }

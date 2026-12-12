@@ -14,9 +14,15 @@ import "./node-inventory.css"
 type NodeActions = Record<"edit" | "bill" | "install" | "terminal" | "toggleTerminal" | "togglePublic" | "remove", (node: Node) => void>
 
 function NodeName({ node }: { node: Node }) {
-  return <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+  const country = node.country?.toUpperCase()
+  return <div className="node-identity flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
     <span className="min-w-0 font-semibold wrap-anywhere">{node.name}</span>
-    {node.country && <span className="node-country">{node.country}</span>}
+    {country && <span className="node-country">
+      {/^[A-Z]{2}$/.test(country) && <img key={country} alt="" width={18} height={12} loading="lazy"
+        src={`${import.meta.env.BASE_URL}flags/${country.toLowerCase()}.svg`}
+        onError={event => { event.currentTarget.hidden = true }} />}
+      {country}
+    </span>}
   </div>
 }
 
@@ -187,7 +193,7 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
 
   return <Card className="node-inventory @container gap-0 overflow-hidden p-0">
     <div className="node-list-tools">
-      <div role="group" aria-label="按节点状态筛选" className="admin-control-group node-status-filters">
+      <div role="group" aria-label="按节点状态筛选" data-filter={status} className="admin-control-group node-status-filters">
         {(Object.keys(statusLabels) as InventoryStatus[]).map(key => (
           <Button key={key} ref={key === "all" ? allFilter : undefined} size="sm" variant="choice" aria-pressed={status === key} onClick={() => chooseStatus(key)}>
             {statusLabels[key]} <span className="tnum">{counts[key]}</span>
@@ -195,6 +201,12 @@ export function NodeInventory({ nodes, refresh, copy, actions, canProvision, onC
         ))}
       </div>
       {filtered && <span role="status" className="tnum text-xs text-muted-foreground">显示 {visible.length} 台</span>}
+      {!filtered && nodes.length > 0 && <div className="node-coverage tnum">
+        <span>当前在线</span><strong>{Number((100 * online / nodes.length).toFixed(1))}%</strong>
+        {nodes.length <= 48 && <div aria-hidden="true">{ordered.map(node => (
+          <i key={node.id} data-online={node.online} title={`${node.name} · ${node.online ? "在线" : "离线"}`} />
+        ))}</div>}
+      </div>}
     </div>
     {!visible.length ? <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
       {filtered ? <Search aria-hidden="true" className="size-6 text-muted-foreground" /> : <Server aria-hidden="true" className="size-6 text-muted-foreground" />}

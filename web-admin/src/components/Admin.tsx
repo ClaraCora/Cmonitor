@@ -210,6 +210,7 @@ function NodeForm({ node, onClose, onSaved }: {
   onClose: () => void
   onSaved: () => void
 }) {
+  const [open, setOpen] = useState(true)
   const [form, setForm] = useState(node)
   const [calibrate, setCalibrate] = useState(false)
   const base = form.traffic_base ?? 1024
@@ -232,10 +233,11 @@ function NodeForm({ node, onClose, onSaved }: {
   }
   const set = <K extends keyof Node>(k: K, v: Node[K]) => setForm((f) => ({ ...f, [k]: v }))
 
-  const canClose = useDirtyGuard(calibrate || JSON.stringify(form) !== JSON.stringify(node) || limitGb !== initialLimit || JSON.stringify(traffic) !== JSON.stringify(pristine), saving)
-  const close = () => { if (canClose()) onClose() }
+  const canClose = useDirtyGuard(open && (calibrate || JSON.stringify(form) !== JSON.stringify(node) || limitGb !== initialLimit || JSON.stringify(traffic) !== JSON.stringify(pristine)), saving)
+  const close = () => { if (open && canClose()) setOpen(false) }
 
   async function save() {
+    if (!open || saving) return
     if (!form.name.trim()) return toast.error("请填写节点名称")
     // Older snapshots omit merchant settings; compare their effective defaults so a
     // name-only edit neither recalculates traffic nor prompts for a billing change.
@@ -268,7 +270,7 @@ function NodeForm({ node, onClose, onSaved }: {
     try {
       await api(`/nodes/${node.id}`, { method: "PUT", body: JSON.stringify({ ...patch, traffic_correction: correction }) })
       toast.success("节点设置已保存")
-      onClose()
+      setOpen(false)
       onSaved()
     } catch (e) {
       toast.error((e as Error).message)
@@ -278,8 +280,8 @@ function NodeForm({ node, onClose, onSaved }: {
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="node-editor sm:max-w-xl" showCloseButton={false}>
+    <Dialog open={open} onOpenChange={(next) => !next && close()}>
+      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={onClose} className="node-editor sm:max-w-xl" showCloseButton={false}>
         <DialogHeader className="node-editor-header">
           <DialogTitle>编辑节点</DialogTitle>
           <DialogDescription>{node.name}</DialogDescription>
@@ -2420,7 +2422,7 @@ function Data() {
         </div>
         {info.backup_error && <p role="alert" data-tone="error" className="admin-notice px-3 py-2 text-sm">最近备份失败：{info.backup_error}</p>}
         {backup?.stale && <p role="alert" data-tone="warning" className="admin-notice px-3 py-2 text-sm">备份状态尚未上报或已过期，请检查服务器上的状态上报任务。</p>}
-        <dl className="backup-run-summary">
+        <dl className="backup-run-summary" data-healthy={backup?.scheduler.state === "active" && !backup.stale && !info.backup_error && !!info.backup_success}>
           {stat("最近成功（本地时间）", info.backup_success ? new Date(Number(info.backup_success) * 1000).toLocaleString("zh-CN") : "尚无成功记录")}
           {stat("下次执行（服务器时间）", (backup?.scheduler.state === "active" ? backup.scheduler.next_run : null)?.replace(/^\w+ (\d{4}-\d{2}-\d{2}) /, "$1 ") ?? "暂无下次执行时间")}
           {stat("已有备份", backup?.copies != null ? `${backup.copies} 份` : "无法读取备份目录")}

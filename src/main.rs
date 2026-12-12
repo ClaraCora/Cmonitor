@@ -907,6 +907,10 @@ mod tests {
 
         assert_eq!(spa("/assets/index-STALE.js").await.status(), StatusCode::NOT_FOUND);
         assert_eq!(spa("/clara/assets/index-STALE.js").await.status(), StatusCode::NOT_FOUND);
+        let flag = spa("/clara/flags/hk.svg").await;
+        assert_eq!(flag.status(), StatusCode::OK);
+        assert_eq!(flag.headers()["content-type"], "image/svg+xml");
+        assert_eq!(spa("/clara/flags/unknown.svg").await.status(), StatusCode::NOT_FOUND);
 
         // A route merely beginning with those letters is still a route.
         assert_eq!(spa("/assetsomething").await.status(), StatusCode::OK);

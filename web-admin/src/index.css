@@ -15,21 +15,21 @@
 :root {
   color-scheme: light;
   --radius: 0.75rem;
-  --background: oklch(0.96 0.005 260);
-  --foreground: oklch(0.21 0.01 260);
+  --background: #e9f1f8;
+  --foreground: #16273b;
   --card: oklch(1 0 0 / 72%);
-  --card-foreground: oklch(0.21 0.01 260);
+  --card-foreground: var(--foreground);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.21 0.01 260);
-  --primary: oklch(0.59 0.21 258);
+  --primary: #1474df;
   --primary-foreground: oklch(0.99 0 0);
   --secondary: oklch(0.93 0.005 260);
   --secondary-foreground: oklch(0.21 0.01 260);
   --muted: oklch(0.945 0.005 260);
-  --muted-foreground: oklch(0.46 0.018 260);
+  --muted-foreground: #53667c;
   --accent: oklch(0.93 0.005 260);
   --accent-foreground: oklch(0.21 0.01 260);
-  --destructive: oklch(0.48 0.18 26);
+  --destructive: #aa2b3f;
   --border: oklch(0.885 0.008 260);
   --input: oklch(0.885 0.008 260);
   --ring: oklch(0.62 0.19 258);
@@ -41,50 +41,60 @@
   --ok: oklch(0.72 0.18 149);
   --warn: oklch(0.75 0.17 70);
   --control-fill: oklch(1 0 0 / 45%);
-  --control-edge: oklch(0.51 0.04 256 / 22%);
-  --control-hover: oklch(0.50 0.045 256 / 8%);
+  --control-edge: rgb(54 99 152 / 21%);
+  --control-hover: rgb(10 97 195 / 6%);
   --control-primary: oklch(0.51 0.19 257);
   --control-primary-hover: oklch(0.46 0.18 257);
   --control-danger: oklch(0.51 0.19 26);
   --control-danger-hover: oklch(0.46 0.18 26);
-  --control-accent: oklch(0.41 0.16 256);
+  --control-accent: #095ab9;
   --control-selection: oklch(0.62 0.19 256 / 12%);
   --control-selection-hover: oklch(0.62 0.19 256 / 17%);
   --control-selection-edge: oklch(0.55 0.16 256 / 23%);
   --admin-chrome: #f2f7fc;
-  --admin-surface: #f9fbfd;
-  --admin-surface-inset: #edf2f8;
-  --admin-glass: rgb(246 250 255 / 61%);
-  --admin-sheet: rgb(250 252 255 / 93%);
-  --admin-highlight: rgb(255 255 255 / 86%);
-  --admin-shadow: rgb(27 54 93 / 13%);
-  --admin-divider: oklch(0.52 0.035 253 / 23%);
+  --admin-surface: #fafcff;
+  --admin-surface-inset: #f1f5fa;
+  --admin-glass: rgb(249 253 255 / 63%);
+  --admin-sheet: rgb(255 255 255 / 89%);
+  --admin-highlight: rgb(255 255 255 / 96%);
+  --admin-shadow: rgb(42 78 115 / 9%);
+  --admin-divider: rgb(67 104 144 / 16%);
   --switch-off: oklch(0.55 0.025 252);
-  --admin-inset: oklch(0.51 0.04 256 / 6%);
-  --field-fill: oklch(1 0 0 / 56%);
-  --field-edge: oklch(0.53 0.04 256 / 82%);
-  --notice-warning: oklch(0.43 0.105 65);
-  --notice-success: oklch(0.38 0.092 151);
-  --overlay: oklch(0.20 0.03 256 / 47%);
+  --admin-inset: rgb(58 97 149 / 6%);
+  --field-fill: rgb(255 255 255 / 76%);
+  --field-edge: #94a9c0;
+  --notice-warning: #91500c;
+  --notice-success: #00724f;
+  --overlay: rgb(10 25 46 / 39%);
+  --admin-tint: #dcecff;
+  --admin-bar-end: #13b8b0;
+  --admin-bar-track: #e2eaf3;
+  --admin-primary-gradient: linear-gradient(115deg, #1677dc 0%, #1365d4 55%, #1554c5 100%);
+  --admin-primary-shadow: 0 3px 9px rgb(18 96 201 / 20%), inset 0 1px 0 rgb(255 255 255 / 34%);
+  --admin-bar-gradient: linear-gradient(100deg, #2072ea, var(--admin-bar-end));
+  --admin-picked: #fff;
+  --admin-ease: cubic-bezier(.2, .72, .18, 1);
+  --admin-panel-shadow: inset 0 1px var(--admin-highlight), 0 2px 4px var(--admin-shadow), 0 12px 30px -13px var(--admin-shadow);
+  --admin-metrics-gradient: linear-gradient(116deg, color-mix(in srgb, var(--primary) 7%, transparent), var(--admin-inset));
 }
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.155 0.005 260);
-  --foreground: oklch(0.97 0.004 260);
+  --background: #111820;
+  --foreground: #f0f5fa;
   --card: oklch(0.235 0.007 260 / 55%);
-  --card-foreground: oklch(0.97 0.004 260);
+  --card-foreground: var(--foreground);
   --popover: oklch(0.235 0.007 260);
   --popover-foreground: oklch(0.97 0.004 260);
-  --primary: oklch(0.64 0.20 256);
+  --primary: #73baff;
   --primary-foreground: oklch(0.99 0 0);
   --secondary: oklch(0.29 0.008 260);
   --secondary-foreground: oklch(0.97 0.004 260);
   --muted: oklch(0.27 0.007 260);
-  --muted-foreground: oklch(0.75 0.014 260);
+  --muted-foreground: #b2c0ce;
   --accent: oklch(0.29 0.008 260);
   --accent-foreground: oklch(0.97 0.004 260);
-  --destructive: oklch(0.77 0.14 24);
+  --destructive: #ff9197;
   --border: oklch(1 0 0 / 14%);
   --input: oklch(1 0 0 / 18%);
   --ring: oklch(0.64 0.20 256);
@@ -96,31 +106,38 @@
   --ok: oklch(0.75 0.18 149);
   --warn: oklch(0.77 0.16 72);
   --control-fill: oklch(0.87 0.028 253 / 8%);
-  --control-edge: oklch(0.87 0.034 249 / 18%);
-  --control-hover: oklch(0.87 0.034 249 / 13%);
+  --control-edge: rgb(159 202 255 / 24%);
+  --control-hover: rgb(138 193 255 / 10%);
   --control-primary: oklch(0.49 0.18 257);
   --control-primary-hover: oklch(0.54 0.18 257);
   --control-danger: oklch(0.50 0.17 26);
   --control-danger-hover: oklch(0.54 0.17 26);
-  --control-accent: oklch(0.84 0.095 249);
+  --control-accent: #8cc8ff;
   --control-selection: oklch(0.66 0.16 252 / 19%);
   --control-selection-hover: oklch(0.66 0.16 252 / 26%);
   --control-selection-edge: oklch(0.71 0.13 249 / 31%);
   --admin-chrome: #141d2b;
-  --admin-surface: #18212e;
-  --admin-surface-inset: #222d3d;
-  --admin-glass: rgb(22 31 51 / 66%);
-  --admin-sheet: rgb(22 30 45 / 94%);
-  --admin-highlight: rgb(216 232 255 / 16%);
-  --admin-shadow: rgb(4 8 20 / 32%);
-  --admin-divider: oklch(0.83 0.055 250 / 21%);
+  --admin-surface: #19222d;
+  --admin-surface-inset: #202e3d;
+  --admin-glass: rgb(26 37 51 / 69%);
+  --admin-sheet: rgb(25 34 45 / 93%);
+  --admin-highlight: rgb(210 228 255 / 12%);
+  --admin-shadow: rgb(2 8 18 / 25%);
+  --admin-divider: rgb(174 201 234 / 15%);
   --switch-off: oklch(0.53 0.028 252);
-  --admin-inset: oklch(0.86 0.035 252 / 7%);
-  --field-fill: oklch(0.89 0.037 250 / 6%);
-  --field-edge: oklch(0.78 0.035 250 / 70%);
-  --notice-warning: oklch(0.86 0.104 79);
-  --notice-success: oklch(0.83 0.105 152);
-  --overlay: oklch(0.10 0.02 256 / 65%);
+  --admin-inset: rgb(174 210 255 / 6%);
+  --field-fill: rgb(10 20 32 / 36%);
+  --field-edge: #63788e;
+  --notice-warning: #ffcc86;
+  --notice-success: #62e0b1;
+  --overlay: rgb(4 11 19 / 64%);
+  --admin-tint: #203e59;
+  --admin-bar-end: #46dfc2;
+  --admin-bar-track: #344354;
+  --admin-primary-gradient: linear-gradient(115deg, #1674d5, #1b58bf);
+  --admin-bar-gradient: linear-gradient(100deg, #579bff, var(--admin-bar-end));
+  --admin-picked: #33485e;
+  --admin-primary-shadow: 0 3px 12px rgb(3 13 43 / 26%), inset 0 1px 0 rgb(188 225 255 / 30%);
 }
 
 :root[data-theme] {
@@ -168,7 +185,11 @@
   /* Reserve the scrollbar's width on every page: without it, leaving a route
      whose content exceeds the fold widens the page. */
   html { scrollbar-gutter: stable; scroll-padding-top: 5rem; }
-  body { @apply bg-background text-foreground; isolation: isolate; }
+  body {
+    @apply bg-background text-foreground;
+    isolation: isolate;
+    font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
   ::selection { background: var(--control-selection); color: var(--foreground); }
   /* Tailwind v4 leaves `button` and `input` on the browser's default cursor,
      where v3 made buttons a pointer. Radix renders Switch as a button, so without
@@ -189,16 +210,19 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: .37;
+  opacity: .3;
   pointer-events: none;
 }
-.dark .admin-wallpaper { opacity: .40; }
+.dark .admin-wallpaper { opacity: .33; }
 
 .admin-material {
   isolation: isolate;
   border-color: var(--admin-divider);
-  box-shadow: inset 0 1px 0 var(--admin-highlight), 0 5px 18px var(--admin-shadow);
+  box-shadow: var(--admin-panel-shadow);
 }
+.admin-material:not(.sticky), .admin-sheet { border-radius: 1.125rem; }
+header.admin-material.sticky { box-shadow: 0 1px 0 var(--admin-highlight), 0 3px 15px -7px var(--admin-shadow); }
+header.admin-material.sticky .bg-ok { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent); }
 
 @layer components { .admin-material { position: relative; } }
 
@@ -220,7 +244,8 @@
 
 .admin-login-glass.lg-glass, .admin-dialog-glass.lg-glass {
   border-color: var(--admin-divider);
-  box-shadow: inset 0 1px 0 var(--admin-highlight), 0 14px 38px var(--admin-shadow);
+  border-radius: 1.25rem;
+  box-shadow: inset 0 1px 0 var(--admin-highlight), 0 8px 40px var(--admin-shadow), 0 1px 3px var(--admin-divider);
 }
 
 .admin-dialog-glass.lg-glass {
@@ -246,12 +271,7 @@
   inset-inline-end: .5rem;
 }
 
-.admin-button-primary {
-  border-color: var(--control-edge);
-  border-radius: 999px;
-  background: var(--control-primary);
-  color: white;
-}
+.admin-button-primary { border-radius: 999px; }
 
 .admin-button-neutral {
   border-color: var(--control-edge);
@@ -262,7 +282,11 @@
 }
 
 @media (hover: hover) {
-  .admin-button-primary:not(:disabled):hover { background: var(--control-primary-hover); }
+  .admin-glass-button.lg-button[data-variant="filled"]:not([data-destructive]):enabled:hover,
+  .admin-button-primary:enabled:hover {
+    background-position: 100% 0;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 31%), 0 4px 12px rgb(24 102 209 / 28%);
+  }
   .admin-button-neutral:not(:disabled):hover {
     background: color-mix(in oklab, var(--control-hover) 75%, var(--control-fill));
   }
@@ -277,7 +301,7 @@
 .admin-sheet {
   background-color: var(--admin-sheet);
   border-color: var(--admin-divider);
-  box-shadow: inset 0 1px 0 var(--admin-highlight), 0 4px 14px var(--admin-shadow);
+  box-shadow: var(--admin-panel-shadow);
 }
 
 .admin-popup-glass.lg-glass {
@@ -290,13 +314,15 @@
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .admin-wallpaper { display: none; }
-  .admin-glass-layer.lg-glass, .admin-login-glass.lg-glass { --lg-glass: var(--admin-chrome); }
-  .admin-sheet { background-color: var(--admin-surface); }
+  :root, .dark {
+    --admin-sheet: var(--admin-surface);
+    --admin-glass: var(--admin-chrome);
+    --admin-divider: var(--muted-foreground);
+  }
 }
 
 @media (prefers-contrast: more) {
   :root, .dark {
-    --admin-divider: var(--muted-foreground);
     --control-selection-edge: var(--control-accent);
     --field-edge: var(--muted-foreground);
   }
@@ -317,11 +343,11 @@
 .admin-page-header > div:first-child:not(:has(p)) { flex-basis: auto; }
 .admin-page-header p { margin-top: .25rem; max-width: 65ch; color: var(--muted-foreground); font-size: .875rem; line-height: 1.5; }
 
+.admin-workspace h1, .admin-workspace h2, .admin-login-glass h1 { letter-spacing: 0; }
 .admin-workspace h1 {
   font-size: 1.5rem;
   line-height: 1.875rem;
   font-weight: 650;
-  letter-spacing: -.025em;
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
@@ -352,7 +378,14 @@
   font-size: .75rem;
   line-height: 1.125rem;
   white-space: normal;
-  border-radius: .625rem;
+  font-weight: 550;
+  border-radius: .75rem;
+}
+.admin-nav-link[aria-current="page"] svg { stroke-width: 2.15; }
+@media (width < 40rem) {
+  .admin-nav { padding: .25rem; }
+  .admin-nav .admin-nav-link { gap: .125rem; padding-block: .25rem; }
+  .admin-nav + .admin-workspace { margin-block-start: -.5rem; }
 }
 @media (min-width: 50rem) and (max-width: 63.999rem) {
   .admin-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -366,37 +399,28 @@
     gap: .75rem;
     max-height: calc(100dvh - 6.5rem);
     overflow-y: auto;
-    padding: .625rem;
+    padding: .75rem;
   }
-  .admin-nav-group { grid-template-columns: 1fr; gap: .125rem; }
+  .admin-nav-group { grid-template-columns: 1fr; gap: .25rem; }
   .admin-nav-group + .admin-nav-group {
     padding-top: .625rem;
     border-top: 1px solid var(--admin-divider);
   }
   .admin-nav-caption {
     display: block;
-    margin: .25rem .75rem .375rem;
+    margin: .25rem .75rem .3rem;
     color: var(--muted-foreground);
     font-size: .75rem;
     font-weight: 600;
   }
   .admin-nav .admin-nav-link {
-    min-height: 2.5rem;
     flex-direction: row;
     justify-content: flex-start;
     gap: .75rem;
     padding: .5rem .75rem;
     font-size: .875rem;
   }
-  .admin-nav-link[aria-current="page"]::before {
-    content: "";
-    position: absolute;
-    inset-inline-start: 0;
-    width: 3px;
-    height: 1rem;
-    background: currentColor;
-    border-radius: 2px;
-  }
+  .admin-nav .admin-nav-link svg { width: 1.125rem; height: 1.125rem; }
   .admin-workspace h1 { font-size: 1.625rem; line-height: 1.35; }
 }
 @media (min-width: 80rem) { .admin-nav { flex-basis: 11rem; } }
@@ -435,16 +459,14 @@
     transition: border-color 120ms ease-out;
   }
 
-  .admin-field:focus-visible {
-    border-color: var(--ring);
-    outline: 2px solid var(--ring);
-    outline-offset: 1px;
-  }
+  .admin-field:focus-visible { border-color: var(--ring); }
 
   .admin-field[aria-invalid="true"] { border-color: var(--destructive); }
   .admin-field:disabled { opacity: .58; }
   .admin-field option { background-color: var(--popover); color: var(--foreground); }
 }
+
+.admin-field:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 
 .admin-disclosure {
   border: 1px solid var(--admin-divider);
@@ -483,7 +505,7 @@
 .admin-skip-link {
   position: fixed;
   inset: .5rem auto auto 1rem;
-  z-index: 30;
+  z-index: 40;
   padding: .625rem 1rem;
   border-radius: var(--radius);
   background-color: var(--control-primary);
@@ -579,6 +601,45 @@
 }
 
 .admin-choice:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; box-shadow: none; }
+
+.admin-nav .admin-nav-link[aria-current="page"],
+.admin-nav .admin-nav-link[aria-current="page"]:hover,
+.admin-glass-button.lg-button[data-variant="filled"]:not([data-destructive]),
+.admin-button-primary {
+  color: white;
+  background: var(--admin-primary-gradient);
+  border-color: transparent;
+  box-shadow: var(--admin-primary-shadow);
+}
+
+@media (hover: hover) {
+  .admin-nav .admin-nav-link:not([aria-current="page"]):hover { color: var(--control-accent); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .admin-nav-link { transition: color 140ms ease-out, background-color 140ms ease-out, box-shadow 140ms ease-out; }
+  .admin-nav-link svg, .admin-disclosure .disclosure-arrow { transition: rotate 170ms var(--admin-ease), transform 160ms var(--admin-ease); }
+  .admin-nav-link[aria-current="page"] svg { animation: nav-focus 190ms var(--admin-ease); }
+  .admin-disclosure[open] > :not(summary) { animation: unfold 185ms var(--admin-ease); }
+  .admin-glass-button.lg-button[data-variant="filled"]:not([data-destructive]), .admin-button-primary {
+    background-size: 136% 100%;
+    transition: background-position 175ms var(--admin-ease), box-shadow 150ms ease-out;
+  }
+  [data-slot="dialog-content"][data-state="open"] { animation: sheet-in 190ms var(--admin-ease); }
+  [data-slot="dialog-content"][data-state="closed"] { animation: sheet-out 130ms ease-in forwards; }
+  [data-slot="dialog-overlay"][data-state="open"] { animation: veil 170ms ease-out; }
+  [data-slot="dialog-overlay"][data-state="closed"] { animation: veil-back 135ms ease-in forwards; }
+  @keyframes nav-focus { from { transform: scale(.89); } to { transform: scale(1); } }
+  @keyframes unfold { from { opacity: .28; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+  @keyframes sheet-in { from { opacity: 0; transform: translateY(7px) scale(.989); } to { opacity: 1; transform: none; } }
+  @keyframes sheet-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(4px) scale(.994); } }
+  @keyframes veil { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes veil-back { from { opacity: 1; } to { opacity: 0; } }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-glass-button.lg-button, .admin-nav-link { animation: none; transition: none; }
+}
 
 @media (forced-colors: active) {
   .admin-choice:is([aria-pressed="true"], [aria-current="page"]) { outline: 1px solid Highlight; outline-offset: -2px; }

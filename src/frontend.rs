@@ -69,6 +69,15 @@ pub async fn serve(
     // nowhere to it, and the old well-known one answers as the theme.
     if path == "clara" || path.starts_with("clara/") {
         let path = path.strip_prefix("clara").unwrap_or(path).trim_start_matches('/');
+        // The panel uses the pinned icons, independently of the active public theme.
+        if let Some(flag) = path.strip_prefix("flags/") {
+            return flag
+                .strip_suffix(".svg")
+                .filter(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase()))
+                .and_then(|_| DefaultThemeAssets::get(path))
+                .map(|file| asset(path, file.data, Some(file.metadata.sha256_hash()), known))
+                .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
+        }
         return embedded::<AdminAssets>(
             path,
             "the panel is not built; run `npm run build` in web-admin/",
