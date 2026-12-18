@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-hub"
-version = "1.11.16"
+version = "1.11.17"
 dependencies = [
  "anyhow",
  "argon2",
@@ -956,6 +956,7 @@ dependencies = [
  "chrono-tz",
  "flate2",
  "futures-core",
+ "futures-util",
  "hex",
  "mime_guess",
  "rand 0.9.5",

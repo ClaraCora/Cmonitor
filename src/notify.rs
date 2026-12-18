@@ -6,9 +6,9 @@
 //! crossing the threshold and the full allowance, expiry dates approaching or
 //! resource/probe failures and recovery, and a sign-in to the panel.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -17,6 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
+use futures_util::future::join_all;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -44,6 +45,7 @@ pub struct Note {
 /// a wakeup cannot lose an event because the worker also checks every two seconds.
 pub const QUEUE: usize = 64;
 const ATTEMPTS: i64 = 6;
+const MAX_TELEGRAM_CHATS: usize = 16;
 
 /// Nodes listed in one alert before the rest are only counted. Discord rejects a
 /// message over 2000 characters and WeCom one over 2048 bytes, and an outage on
@@ -133,6 +135,35 @@ pub fn settings(app: &App, out: &mut serde_json::Map<String, Value>) {
     }
 }
 
+pub(crate) fn telegram_chat(raw: &str) -> Option<String> {
+    if let Some(name) = raw.strip_prefix('@') {
+        return ((1..=64).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .then(|| raw.to_ascii_lowercase());
+    }
+    let id = raw.parse::<i64>().ok()?;
+    (id != 0 && !raw.starts_with('+')).then(|| id.to_string())
+}
+
+pub fn telegram_chats(value: &str) -> Result<Vec<String>, String> {
+    let mut chats = Vec::new();
+    let entries = value.split([',', '，', ';', '；', '\r', '\n']).map(str::trim).filter(|s| !s.is_empty());
+    for (index, raw) in entries.enumerate() {
+        let chat = telegram_chat(raw)
+            .ok_or_else(|| format!("第 {} 个 Chat ID 无效，请填写数字 ID 或 @频道名", index + 1))?;
+        if !chats.contains(&chat) {
+            chats.push(chat);
+            if chats.len() > MAX_TELEGRAM_CHATS {
+                return Err(format!("最多可设置 {MAX_TELEGRAM_CHATS} 个 Telegram 接收方"));
+            }
+        }
+    }
+    if chats.is_empty() && !value.trim().is_empty() {
+        return Err("请填写 Chat ID，或清空此项以停止接收通知".into());
+    }
+    Ok(chats)
+}
+
 /// Why a notification setting cannot be stored, or `None` when it can.
 pub fn setting_error(key: &str, value: &str) -> Option<String> {
     if let Some((_, min, max, _)) = NUMBERS.iter().find(|(k, ..)| *k == key) {
@@ -170,13 +201,7 @@ pub fn setting_error(key: &str, value: &str) -> Option<String> {
             (!value.split_once(':').is_some_and(|(id, secret)| digits(id) && only(secret, b"_-")))
                 .then_some("Telegram bot token must look like 123456:ABC-DEF")
         }
-        "notify_telegram_chat" => {
-            let valid = match value.strip_prefix('@') {
-                Some(name) => only(name, b"_"),
-                None => digits(value.strip_prefix('-').unwrap_or(value)),
-            };
-            (!valid).then_some("Telegram chat must be a numeric id or an @username")
-        }
+        "notify_telegram_chat" => return telegram_chats(value).err(),
         // Plain http is accepted: a relay on the hub's own host or network is a
         // common target, and only an admin can set this.
         "notify_webhook_url" => (!reqwest::Url::parse(value)
@@ -260,9 +285,9 @@ fn render(template: &str, note: &Note, site: &str, json: bool) -> String {
 
 enum Channel {
     Telegram {
-        token: String,
+        token: Arc<str>,
         chat: String,
-        text: String,
+        text: Arc<str>,
     },
     Webhook {
         url: String,
@@ -274,42 +299,50 @@ enum Channel {
     },
 }
 
-impl Channel {
-    fn name(&self) -> &'static str {
-        match self {
-            Channel::Telegram { .. } => "telegram",
-            Channel::Webhook { .. } => "webhook",
-        }
-    }
-}
+type Channels = BTreeMap<String, Channel>;
 
-fn channels(app: &App) -> Vec<Channel> {
-    let mut out = Vec::new();
-    if let (Some(token), Some(chat)) =
+fn channels(app: &App) -> Channels {
+    let mut out = Channels::new();
+    if let (Some(token), Some(value)) =
         (setting(app, "notify_telegram_token"), setting(app, "notify_telegram_chat"))
     {
-        out.push(Channel::Telegram {
-            token,
-            chat,
-            text: template(app, "notify_telegram_text", DEFAULT_TEXT),
-        });
+        let token: Arc<str> = token.into();
+        let text: Arc<str> = template(app, "notify_telegram_text", DEFAULT_TEXT).into();
+        match telegram_chats(&value) {
+            Ok(chats) => {
+                for chat in chats {
+                    out.insert(
+                        format!("telegram:{chat}"),
+                        Channel::Telegram { token: token.clone(), chat, text: text.clone() },
+                    );
+                }
+            }
+            Err(problem) => warn!("invalid Telegram configuration: {problem}"),
+        }
     }
     if let Some(url) = setting(app, "notify_webhook_url") {
         let headers = app.db.get("notify_webhook_headers").unwrap_or_default();
         let selected = setting(app, "notify_webhook_kind").unwrap_or_else(|| "auto".into());
         let kind = if selected == "auto" { webhook_kind(&url).into() } else { selected };
-        out.push(Channel::Webhook {
-            url,
-            headers,
-            body: template(app, "notify_webhook_body", DEFAULT_BODY),
-            kind,
-            success_path: setting(app, "notify_webhook_success_path").unwrap_or_default(),
-            success_value: setting(app, "notify_webhook_success_value")
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(json!(0)),
-        });
+        out.insert(
+            "webhook".into(),
+            Channel::Webhook {
+                url,
+                headers,
+                body: template(app, "notify_webhook_body", DEFAULT_BODY),
+                kind,
+                success_path: setting(app, "notify_webhook_success_path").unwrap_or_default(),
+                success_value: setting(app, "notify_webhook_success_value")
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or(json!(0)),
+            },
+        );
     }
     out
+}
+
+fn delivery_keys(configured: &Channels) -> Vec<&str> {
+    configured.keys().map(String::as_str).collect()
 }
 
 /// Why a delivery failed, and whether another attempt could change that. A
@@ -344,9 +377,12 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
     let request = match channel {
         // Plain text: under a parse mode Telegram rejects a message whose node
         // name happens to contain markup.
-        Channel::Telegram { token, chat, text } => client()
-            .post(format!("https://api.telegram.org/bot{token}/sendMessage"))
-            .json(&json!({"chat_id": chat, "text": render(text, note, &site, false)})),
+        Channel::Telegram { token, chat, text } => {
+            let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+            #[cfg(test)]
+            let url = app.db.get("test_telegram_url").unwrap_or(url);
+            client().post(url).json(&json!({"chat_id": chat, "text": render(text, note, &site, false)}))
+        }
         Channel::Webhook { url, headers, body, .. } => {
             // `insert` into one map: `RequestBuilder::header` and `HeaderMap::extend`
             // both append, which would send a configured Content-Type alongside the
@@ -466,8 +502,9 @@ fn stamp(note: &mut Note, now: i64) {
 pub fn send(app: &App, mut note: Note) {
     stamp(&mut note, Utc::now().timestamp());
     let configured = channels(app);
-    let names: Vec<_> = configured.iter().map(Channel::name).collect();
-    if let Err(e) = app.db.queue_notifications(&[note.clone()], &names, &[], &[], None) {
+    if let Err(e) =
+        app.db.queue_notifications(std::slice::from_ref(&note), &delivery_keys(&configured), &[], &[], None)
+    {
         warn!("could not persist notification: {e:#}");
         return;
     }
@@ -510,24 +547,47 @@ async fn deliver_channel(app: &App, name: &str) -> Result<u64> {
     if due.is_empty() {
         return Ok(2);
     }
+    let mut batches = BTreeMap::new();
+    for (id, key, payload, attempts) in due {
+        batches.entry(key).or_insert_with(Vec::new).push((id, payload, attempts));
+    }
     let configured = channels(app);
-    for (id, name, payload, attempts) in due {
-        let Ok(note) = serde_json::from_str::<Note>(&payload) else {
-            app.db.finish_notification(&id, &name, "failed", "已存通知格式错误", 0)?;
+    // Preserve ordering within a chat, without making other chats wait for its retries.
+    let deliveries = batches.iter().map(|(key, batch)| deliver_batch(app, key, configured.get(key), batch));
+    let mut wait = 2;
+    for result in join_all(deliveries).await {
+        let delay = result?;
+        if name == "webhook" {
+            wait = delay;
+        }
+    }
+    Ok(wait)
+}
+
+async fn deliver_batch(
+    app: &App,
+    name: &str,
+    channel: Option<&Channel>,
+    batch: &[(String, String, i64)],
+) -> Result<u64> {
+    for (id, payload, attempts) in batch {
+        let Ok(note) = serde_json::from_str::<Note>(payload) else {
+            app.db.finish_notification(id, name, "failed", "已存通知格式错误", 0)?;
             continue;
         };
-        let Some(channel) = configured.iter().find(|c| c.name() == name) else {
-            app.db.finish_notification(&id, &name, "failed", "通知渠道已移除，请配置后重试", 0)?;
+        let Some(channel) = channel else {
+            app.db.finish_notification(id, name, "failed", "接收方已移除或未配置，请检查后重试", 0)?;
             continue;
         };
         match post(app, channel, &note).await {
-            Ok(()) => app.db.finish_notification(&id, &name, "delivered", "", 0)?,
+            Ok(()) => app.db.finish_notification(id, name, "delivered", "", 0)?,
             Err(f) => {
                 // post() constructs redacted summaries and never returns remote bodies.
                 let reason = f.reason.chars().take(300).collect::<String>();
                 let status = if !f.retry || attempts + 1 >= ATTEMPTS { "failed" } else { "pending" };
-                let next = Utc::now().timestamp() + (10_i64 * 2_i64.pow(attempts.min(8) as u32)).min(3600);
-                app.db.finish_notification(&id, &name, status, &reason, next)?;
+                let next =
+                    Utc::now().timestamp() + (10_i64 * 2_i64.pow((*attempts).clamp(0, 8) as u32)).min(3600);
+                app.db.finish_notification(id, name, status, &reason, next)?;
                 if f.retry {
                     return Ok((next - Utc::now().timestamp()).clamp(2, 60) as u64);
                 }
@@ -568,16 +628,27 @@ pub async fn test(_: Admin, State(app): State<Shared>) -> Response {
         time: Utc::now().timestamp(),
         ..Default::default()
     };
-    let mut failed = Vec::new();
-    for channel in &channels {
-        if let Err(f) = post(&app, channel, &note).await {
-            failed.push(format!("{}: {}", channel.name(), f.reason));
-        }
-    }
+    let results = join_all(channels.values().map(|channel| post(&app, channel, &note))).await;
+    let failed: Vec<_> = channels
+        .keys()
+        .zip(results)
+        .filter_map(|(key, result)| result.err().map(|f| format!("{key}: {}", f.reason)))
+        .collect();
     if failed.is_empty() {
-        Json(json!({"sent": channels.iter().map(Channel::name).collect::<Vec<_>>()})).into_response()
+        let mut sent = Vec::new();
+        if channels.values().any(|c| matches!(c, Channel::Telegram { .. })) {
+            sent.push("telegram");
+        }
+        if channels.contains_key("webhook") {
+            sent.push("webhook");
+        }
+        Json(json!({"sent": sent, "recipients": channels.len()})).into_response()
     } else {
-        (StatusCode::BAD_GATEWAY, failed.join("; ")).into_response()
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("{} 个接收方中 {} 个失败。{}", channels.len(), failed.len(), failed.join("；")),
+        )
+            .into_response()
     }
 }
 
@@ -630,7 +701,7 @@ pub fn expiry_digest(app: &App, now: DateTime<Local>) -> Result<Option<Note>> {
     let configured = channels(app);
     app.db.queue_notifications(
         &note.clone().into_iter().collect::<Vec<_>>(),
-        &configured.iter().map(Channel::name).collect::<Vec<_>>(),
+        &delivery_keys(&configured),
         &[],
         &[],
         Some(&today.to_string()),
@@ -1006,14 +1077,8 @@ fn sweep_inner(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Ve
     for note in &mut notes {
         stamp(note, now);
     }
-    let configured = if notes.is_empty() { Vec::new() } else { channels(app) };
-    app.db.queue_notifications(
-        &notes,
-        &configured.iter().map(Channel::name).collect::<Vec<_>>(),
-        &down_changes,
-        &state_changes,
-        None,
-    )?;
+    let configured = if notes.is_empty() { Channels::new() } else { channels(app) };
+    app.db.queue_notifications(&notes, &delivery_keys(&configured), &down_changes, &state_changes, None)?;
     watch.primed = true;
     Ok(notes)
 }
@@ -1090,6 +1155,110 @@ mod tests {
     /// Offline alerts are only marked while a channel exists to carry them.
     fn with_channel(app: &App) {
         app.db.set("notify_webhook_url", "http://127.0.0.1:9/").unwrap();
+    }
+
+    #[tokio::test]
+    async fn telegram_fanout_retries_only_the_failed_recipients() {
+        use std::sync::Mutex;
+        let calls = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+        let seen = calls.clone();
+        let router = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |Json(body): Json<Value>| {
+                let chat = body["chat_id"].as_str().unwrap();
+                assert_eq!(body["text"], "节点告警");
+                let mut counts = seen.lock().unwrap();
+                let count = counts.entry(chat.to_string()).or_default();
+                *count += 1;
+                let status = match (chat, *count) {
+                    ("-1001", 1) => StatusCode::TOO_MANY_REQUESTS,
+                    ("@alerts", 1) => StatusCode::FORBIDDEN,
+                    _ => StatusCode::OK,
+                };
+                async move { (status, Json(json!({"ok":status.is_success()}))) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let app = app();
+        app.db.set("test_telegram_url", &format!("http://{addr}/")).unwrap();
+        app.db.set("notify_telegram_token", "123:fake").unwrap();
+        app.db.set("notify_telegram_chat", "42\n-1001\n@Alerts,42,@alerts").unwrap();
+        app.db.set("notify_telegram_text", "{{title}}").unwrap();
+        send(&app, Note { title: "节点告警".into(), ..Default::default() });
+        deliver_due(&app).await.unwrap();
+        let history = app.db.notification_history().unwrap();
+        assert_eq!(history.len(), 3);
+        let status = |chat: &str| &history.iter().find(|row| row["recipient"] == chat).unwrap()["status"];
+        assert_eq!(status("42"), "delivered");
+        assert_eq!(status("-1001"), "pending");
+        assert_eq!(status("@alerts"), "failed");
+        assert!(history.iter().all(|row| row["channel"] == "telegram" && row["id"] == history[0]["id"]));
+        assert!(app.db.due_notifications(Utc::now().timestamp()).unwrap().is_empty());
+        app.db
+            .conn()
+            .execute("UPDATE notification_delivery SET next_attempt_at=0 WHERE status='pending'", [])
+            .unwrap();
+        deliver_due(&app).await.unwrap();
+        assert_eq!(app.db.retry_notification(history[0]["id"].as_str().unwrap()).unwrap(), 1);
+        deliver_due(&app).await.unwrap();
+        assert!(app.db.notification_history().unwrap().iter().all(|r| r["status"] == "delivered"));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            HashMap::from([("42".into(), 1), ("-1001".into(), 2), ("@alerts".into(), 2)])
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn telegram_test_reports_partial_failure_and_removed_chats_do_not_redirect() {
+        let (tx, mut received) = mpsc::unbounded_channel();
+        let router = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |Json(body): Json<Value>| {
+                let chat = body["chat_id"].as_str().unwrap();
+                tx.send(chat.to_owned()).unwrap();
+                let ok = chat != "-1001";
+                async move { Json(json!({"ok":ok, "description":"private response"})) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let app = Arc::new(app());
+        app.db.set("test_telegram_url", &format!("http://{addr}/")).unwrap();
+        app.db.set("notify_telegram_token", "123:fake").unwrap();
+        app.db.set("notify_telegram_chat", "42,-1001").unwrap();
+        let response = test(Admin, State(app.clone())).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let error = std::str::from_utf8(&bytes).unwrap();
+        assert!(
+            error.contains("-1001") && !error.contains("private response") && !error.contains("123:fake")
+        );
+        let mut chats = [received.try_recv().unwrap(), received.try_recv().unwrap()];
+        chats.sort();
+        assert_eq!(chats, ["-1001", "42"]);
+        send(&app, Note::default());
+        app.db.set("notify_telegram_chat", "42,99").unwrap();
+        deliver_due(&app).await.unwrap();
+        assert_eq!(received.try_recv().unwrap(), "42");
+        assert!(received.try_recv().is_err());
+        assert!(app
+            .db
+            .notification_history()
+            .unwrap()
+            .iter()
+            .any(|r| r["recipient"] == "-1001" && r["status"] == "failed"));
+        let response = test(Admin, State(app.clone())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"sent":["telegram"], "recipients":2})
+        );
+        server.abort();
     }
 
     #[tokio::test]
@@ -1256,7 +1425,12 @@ mod tests {
         for chat in ["-1001234", "42", "@my_channel", ""] {
             assert_eq!(setting_error("notify_telegram_chat", chat), None, "{chat}");
         }
-        assert!(setting_error("notify_telegram_chat", "-").is_some());
+        for invalid in ["-", "0", "42, @", "42，oops", "@group name", " ,; ", "42\n+123"] {
+            assert!(setting_error("notify_telegram_chat", invalid).is_some(), "{invalid}");
+        }
+        let full = (1..=MAX_TELEGRAM_CHATS).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        assert!(telegram_chats(&format!("{full},1")).is_ok());
+        assert!(telegram_chats(&format!("{full},-1")).is_err());
         assert!(setting_error("notify_webhook_url", "ftp://x").is_some());
         assert!(
             setting_error("notify_expiry_sent", "2026-01-01").is_some(),

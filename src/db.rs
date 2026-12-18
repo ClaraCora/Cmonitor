@@ -499,6 +499,25 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
     Ok(())
 }
 
+// Bind pre-upgrade retries to the original chat before the administrator can add recipients.
+fn bind_legacy_telegram(conn: &Connection) -> Result<()> {
+    let legacy_chat = conn
+        .query_row(
+            "SELECT value FROM setting WHERE key='notify_telegram_chat'
+             AND EXISTS (SELECT 1 FROM notification_delivery WHERE channel='telegram' AND status IN ('pending','failed'))",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(chat) = legacy_chat.as_deref().and_then(crate::notify::telegram_chat) {
+        conn.execute(
+            "UPDATE OR IGNORE notification_delivery SET channel=?1 WHERE channel='telegram' AND status IN ('pending','failed')",
+            [format!("telegram:{chat}")],
+        )?;
+    }
+    Ok(())
+}
+
 /// Every table a backup must carry before this build will restore it.
 const TABLES: [&str; 9] = [
     "setting",
@@ -781,6 +800,7 @@ impl Db {
 
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         migrate(&conn, if fresh { SCHEMA_VERSION } else { version })?;
+        bind_legacy_telegram(&conn)?;
         // Ask SQLite for the backing file. Anonymous temporary databases and
         // memory URIs also report an empty name and must keep their one handle.
         let file = main_file(&conn);
@@ -1104,7 +1124,13 @@ impl Db {
     }
     pub fn due_channel(&self, now: i64, channel: &str) -> Result<Vec<(String, String, String, i64)>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT e.id,d.channel,e.payload,d.attempts FROM notification_delivery d JOIN notification_event e ON e.id=d.event_id WHERE d.status='pending' AND d.next_attempt_at<=?1 AND d.channel=?2 ORDER BY d.next_attempt_at,e.created_at LIMIT 16")?;
+        let mut stmt = conn.prepare(
+            "SELECT e.id,d.channel,e.payload,d.attempts FROM notification_delivery d
+             JOIN notification_event e ON e.id=d.event_id
+             WHERE d.status='pending' AND d.next_attempt_at<=?1
+               AND (d.channel=?2 OR (?2='telegram' AND d.channel GLOB 'telegram:*'))
+             ORDER BY d.next_attempt_at,e.created_at,e.rowid LIMIT 16",
+        )?;
         let rows =
             stmt.query_map(params![now, channel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1128,7 +1154,10 @@ impl Db {
         let rows = stmt.query_map([], |r| {
             let payload: String = r.get(2)?;
             let payload: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
-            Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"created_at":r.get::<_,i64>(1)?,"title":payload["title"],"channel":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"attempts":r.get::<_,i64>(5)?,"last_error":r.get::<_,String>(6)?,"next_attempt_at":r.get::<_,i64>(7)?}))
+            let key: String = r.get(3)?;
+            let recipient = key.strip_prefix("telegram:");
+            let channel = if recipient.is_some() { "telegram" } else { &key };
+            Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"created_at":r.get::<_,i64>(1)?,"title":payload["title"],"channel":channel,"recipient":recipient,"status":r.get::<_,String>(4)?,"attempts":r.get::<_,i64>(5)?,"last_error":r.get::<_,String>(6)?,"next_attempt_at":r.get::<_,i64>(7)?}))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -2133,6 +2162,7 @@ impl Db {
         )?;
         let mut candidate = Connection::open(src)?;
         let tx = candidate.transaction()?;
+        bind_legacy_telegram(&tx)?;
         tx.execute("DELETE FROM session", [])?;
         tx.execute("DELETE FROM upgrade_worker", [])?;
         tx.execute("UPDATE node_maintenance SET key_hash=NULL", [])?;
@@ -2568,6 +2598,26 @@ mod tests {
         assert_eq!(db.node(id).unwrap().unwrap().expires_at.as_deref(), Some("2026-02-28"));
         assert!(db.renew_node(id, "2026-01-31").is_err());
         assert_eq!(db.renewals(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn old_telegram_queue_stays_with_its_original_chat_after_expansion() {
+        let scratch = Scratch::new();
+        let db = Db::open(&scratch.0).unwrap();
+        db.set("notify_telegram_chat", "@Original").unwrap();
+        let old = crate::notify::Note { id: "old".into(), time: 10, ..Default::default() };
+        db.queue_notifications(&[old], &["telegram"], &[], &[], None).unwrap();
+        db.finish_notification("old", "telegram", "pending", "timeout", 30).unwrap();
+        drop(db);
+        let db = Db::open(&scratch.0).unwrap();
+        db.set("notify_telegram_chat", "42\n@original").unwrap();
+        drop(db);
+        let db = Db::open(&scratch.0).unwrap();
+        assert!(db.due_notifications(29).unwrap().is_empty());
+        let due = db.due_notifications(30).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, "telegram:@original");
+        assert_eq!(due[0].3, 1);
     }
 
     #[test]

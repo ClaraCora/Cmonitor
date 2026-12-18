@@ -2211,6 +2211,10 @@ pub async fn save_settings(
     if let Some(Value::String(tag)) = map.get_mut("preset_tag") {
         *tag = normalize_preset_tags(tag).expect("preset tags were validated above");
     }
+    if let Some(Value::String(chats)) = map.get_mut("notify_telegram_chat") {
+        *chats =
+            crate::notify::telegram_chats(chats).expect("Telegram chats were validated above").join("\n");
+    }
     let password_hash = match map.get("admin_password").and_then(Value::as_str).map(hash_password).transpose()
     {
         Ok(hash) => hash,
@@ -3822,6 +3826,25 @@ mod tests {
             "a fresh hub's own settings must survive a round trip"
         );
         assert_eq!(app.db.retention_days(), 7, "and the stored window is the one that was shown");
+    }
+
+    #[tokio::test]
+    async fn telegram_recipients_are_validated_and_saved_together() {
+        let app = std::sync::Arc::new(app());
+        let put = |value| save_settings(Admin, State(app.clone()), HeaderMap::new(), Json(value));
+        app.db.set("notify_telegram_token", "123:existing").unwrap();
+        app.db.set("notify_telegram_chat", "42").unwrap();
+        let bad = json!({"notify_telegram_token":"123:replacement", "notify_telegram_chat":"42,garbage,123"});
+        assert_eq!(put(bad).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(app.db.get("notify_telegram_token").as_deref(), Some("123:existing"));
+        assert_eq!(app.db.get("notify_telegram_chat").as_deref(), Some("42"));
+        let chats = " 42, -1001234，@My_Channel\r\n 42；@my_channel; 0042\n";
+        assert_eq!(put(json!({"notify_telegram_chat": chats})).await.status(), StatusCode::OK);
+        let Json(read) = settings(Admin, State(app.clone())).await;
+        assert_eq!(read["notify_telegram_chat"], "42\n-1001234\n@my_channel");
+        assert_eq!(read["notify_telegram_token_set"], true);
+        assert_eq!(put(json!({"notify_telegram_chat": ""})).await.status(), StatusCode::OK);
+        assert_eq!(app.db.get("notify_telegram_chat").unwrap_or_default(), "");
     }
 
     #[tokio::test]

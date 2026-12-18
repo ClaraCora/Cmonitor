@@ -1774,7 +1774,7 @@ function OfflineNodes({ nodes, refresh }: { nodes: Node[]; refresh: () => void }
   )
 }
 
-type Delivery = { id: string; title: string; created_at: number; channel: string; status: string; attempts: number; last_error: string }
+type Delivery = { id: string; title: string; created_at: number; channel: string; recipient?: string | null; status: string; attempts: number; last_error: string }
 function NotificationHistory() {
   const [items, setItems] = useState<Delivery[] | null>(null)
   const [error, setError] = useState("")
@@ -1804,7 +1804,7 @@ function NotificationHistory() {
     setBusy(id)
     try {
       await api(`/notify/${id}/retry`, { method: "POST" })
-      toast.success("此条通知的失败渠道已加入重试队列")
+      toast.success("此条通知投递失败的接收方已加入重试队列")
       load()
     } catch (e) { toast.error((e as Error).message) }
     finally { setBusy("") }
@@ -1823,18 +1823,34 @@ function NotificationHistory() {
           item.status === "pending" ? (item.attempts ? "等待重试" : "等待投递") : item.status
         // The Hub retries all failed channels for an event in one request.
         const canRetry = failed && !items.slice(0, index).some(row => row.id === item.id && row.status === "failed")
-        return <li key={`${item.id}:${item.channel}`} className="space-y-1.5 py-3 text-sm [contain-intrinsic-block-size:auto_4rem] [content-visibility:auto]">
+        return <li key={`${item.id}:${item.channel}:${item.recipient ?? ''}`} className="space-y-1.5 py-3 text-sm [contain-intrinsic-block-size:auto_4rem] [content-visibility:auto]">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <span className="min-w-0 [overflow-wrap:anywhere]">{item.title}</span>
             <Badge variant={failed ? "destructive" : item.status === "delivered" ? "success" : "outline"}>{status}</Badge>
           </div>
-          <p className="text-xs text-muted-foreground">{new Date(item.created_at * 1000).toLocaleString("zh-CN")} · {item.channel} · 尝试 {item.attempts} 次</p>
+          <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{new Date(item.created_at * 1000).toLocaleString("zh-CN")} · {item.channel === "telegram" ? "Telegram" : item.channel}{item.recipient && ` ${item.recipient}`} · 尝试 {item.attempts} 次</p>
           {item.last_error && <p className="text-xs text-destructive [overflow-wrap:anywhere]">{item.last_error}</p>}
-          {canRetry && <Button size="sm" variant="outline" disabled={loading || !!busy || !!error} onClick={() => retry(item.id)}>{busy === item.id ? "提交中…" : "重试失败渠道"}</Button>}
+          {canRetry && <Button size="sm" variant="outline" disabled={loading || !!busy || !!error} onClick={() => retry(item.id)}>{busy === item.id ? "提交中…" : "重试所有失败项"}</Button>}
         </li>
       })}
     </ul>}
   </Card>
+}
+
+function telegramChatError(value: string) {
+  if (!value.trim()) return ""
+  const entries = value.split(/[,，;；\r\n]/).map(s => s.trim()).filter(Boolean)
+  if (!entries.length) return "请填写 Chat ID，或清空此项以停止接收通知"
+  const chats = new Set<string>()
+  for (const [index, raw] of entries.entries()) {
+    const chat = raw.replace(/^(-?)0+(?=\d)/, "$1")
+    if (!/^@[a-zA-Z0-9_]{1,64}$/.test(chat) && !/^-?[1-9]\d{0,18}$/.test(chat)) {
+      return `第 ${index + 1} 个 Chat ID 无效，请填写数字 ID 或 @频道名`
+    }
+    chats.add(chat.toLowerCase())
+    if (chats.size > 16) return "最多可设置 16 个 Telegram 接收方"
+  }
+  return ""
 }
 
 function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
@@ -1850,6 +1866,7 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
   const secretHint = (k: string) => (s[`${k}_set`] ? "已设置，留空不变" : "未设置")
   const dirty = [...dirtyKeys]
   const telegramDirty = dirty.some(key => key.startsWith("notify_telegram_"))
+  const chatError = telegramChatError(text("notify_telegram_chat"))
   const webhookDirty = dirty.some(key => key.startsWith("notify_webhook_"))
   const ruleKeys = dirty.filter(key => !key.startsWith("notify_telegram_") && !key.startsWith("notify_webhook_"))
   const telegramReady = !!baseline?.notify_telegram_token_set && !!String(baseline.notify_telegram_chat ?? "").trim()
@@ -1857,7 +1874,7 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
   const testHint = telegramDirty || webhookDirty ? "请先保存渠道修改，再发送测试。" :
     !telegramReady && !webhookReady ? "配置并保存至少一个通知渠道后，可发送测试。" : ""
   const clearActions = {
-    telegram: { title: "清除 Telegram 渠道", description: "将移除已保存的 Bot Token 和 Chat ID，并停止向 Telegram 投递通知。", patch: { notify_telegram_token: "", notify_telegram_chat: "" } },
+    telegram: { title: "清除 Telegram 渠道", description: "将移除已保存的 Bot Token 和全部 Chat ID，并停止向 Telegram 投递通知。", patch: { notify_telegram_token: "", notify_telegram_chat: "" } },
     webhook: { title: "清除 Webhook 渠道", description: "将移除已保存的 URL 和请求头，并停止向 Webhook 投递通知。", patch: { notify_webhook_url: "", notify_webhook_headers: "" } },
     headers: { title: "清除请求头", description: "Webhook 将不再携带自定义请求头。", patch: { notify_webhook_headers: "" } },
   } satisfies Record<string, { title: string; description: string; patch: Record<string, string> }>
@@ -1865,8 +1882,8 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
   async function test() {
     setTesting(true)
     try {
-      const { sent } = await api<{ sent: string[] }>("/notify/test", { method: "POST" })
-      toast.success(`测试通知已发送：${sent.join("、")}`)
+      const { recipients } = await api<{ recipients: number }>("/notify/test", { method: "POST" }, 20_000)
+      toast.success(`测试通知已发送至 ${recipients} 个接收方`)
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
@@ -1877,7 +1894,7 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
   return (
     <section className="@container space-y-4">
       <PageHeader title="通知" description={
-        <p id="notify-test-hint" role="status">{testHint || "测试通知会发送到所有已配置的渠道。"}</p>
+        <p id="notify-test-hint" role="status">{testHint || "测试通知会发送到所有已保存的 Chat ID 和 Webhook。"}</p>
       }>
         <Button size="sm" variant="outline" disabled={testing || saving || !!testHint} aria-describedby="notify-test-hint" onClick={test}>
           <Send aria-hidden="true" />{testing ? "发送中…" : "发送测试"}
@@ -1886,7 +1903,7 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
       <SectionLinks links={notifyLinks} />
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
       <ChannelCard title="Telegram" configured={telegramReady} dirty={telegramDirty}>
-        <div className="grid gap-4 @md:grid-cols-2">
+        <div className="grid gap-4">
           <Field label="Bot Token" hint={secretHint("notify_telegram_token")}>
             <Input
               type="password"
@@ -1899,8 +1916,16 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
               onChange={(e) => set("notify_telegram_token", e.target.value)}
             />
           </Field>
-          <Field label="Chat ID" hint="数字 ID，群组是负数；公开频道可填 @频道名">
-            <Input name="telegram-chat-id" autoComplete="off" value={text("notify_telegram_chat")} autoCapitalize="none" spellCheck={false} onChange={(e) => set("notify_telegram_chat", e.target.value)} placeholder="-1001234567890" />
+          <Field label="Chat ID" hint={<>
+            每行一个，也可用逗号或分号分隔。群组 ID 为负数，公开频道可填 @频道名。最多 16 个，保存时自动去重。
+            <span role="status" className="block text-destructive">{chatError}</span>
+          </>}>
+            <textarea
+              name="telegram-chat-id" rows={3} className={`${TEXTAREA} font-mono`} autoComplete="off"
+              autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-invalid={!!chatError}
+              value={text("notify_telegram_chat")} onChange={(e) => set("notify_telegram_chat", e.target.value)}
+              placeholder={"123456789\n-1001234567890\n@my_channel"}
+            />
           </Field>
         </div>
         <Field label="消息模板" hint={`纯文本。占位符 ${PLACEHOLDERS}`}>
@@ -1910,7 +1935,7 @@ function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
         <div className="flex flex-wrap gap-2">
           <Button
             size="sm"
-            disabled={saving || testing || !telegramDirty}
+            disabled={saving || testing || !telegramDirty || !!chatError}
             onClick={() =>
               save({
                 notify_telegram_chat: text("notify_telegram_chat"),
